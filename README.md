@@ -2,6 +2,12 @@
 
 A voice agent as a [jsx-ai](https://github.com/7flash/jsx-ai) loop. The model is called again and again while the person speaks. It prepares lines ahead with tools, their voice is made at once, and it decides itself when a line is spoken. Speech providers are modules; Fish Audio is included.
 
+## Install
+
+```sh
+bun add github:gberlian/voice-jsx-ai
+```
+
 ## The loop
 
 Every call shows the model:
