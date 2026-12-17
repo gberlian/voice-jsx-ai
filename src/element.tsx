@@ -51,6 +51,7 @@ export class VoiceAgent extends HTMLElement {
   private player = new Audio()
   private playing = 0
   private count = 0
+  private mic?: Promise<MediaStream>
 
   connectedCallback() {
     if (this.shadowRoot) return
@@ -89,6 +90,7 @@ export class VoiceAgent extends HTMLElement {
     // Playback is unlocked by the click that starts the conversation.
     this.player.src = SILENCE
     this.player.play().catch(() => {})
+    this.askMic()
     const src = this.getAttribute('src') || new URL('voice', import.meta.url).href
     const ws = this.ws = new WebSocket(src.replace(/^http/, 'ws'))
     ws.binaryType = 'arraybuffer'
@@ -102,7 +104,7 @@ export class VoiceAgent extends HTMLElement {
     this.ws = this.rec = undefined
     try { ws?.close() } catch {}
     try { rec?.stop() } catch {}
-    this.stream?.getTracks().forEach(t => t.stop()); this.stream = undefined
+    this.release()
     void this.ctx?.close().catch(() => {}); this.ctx = undefined
     this.player.pause(); this.playing = 0
     this.set({ ...OFF, error: this.v.error, items: this.v.items, calls: this.v.calls, system: this.v.system, open: this.v.open })
@@ -119,7 +121,7 @@ export class VoiceAgent extends HTMLElement {
   }
 
   private got(m: any) {
-    if (m.t === 'ready') void (m.ears === 'audio' ? this.microphone() : this.recognize())
+    if (m.t === 'ready') void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
     else if (m.t === 'say') this.play(m)
     else if (m.t === 'stop') this.quiet()
     else if (m.t === 'mind') {
@@ -156,23 +158,57 @@ export class VoiceAgent extends HTMLElement {
   }
   private quiet() { this.player.pause(); this.ended?.(false) }
 
+  // Mobile browsers give the microphone and sound only inside the tap that starts the conversation, so both are asked for here, before the server answers.
+  private askMic() {
+    const md = navigator.mediaDevices
+    if (!md?.getUserMedia) { this.mic = Promise.reject(Object.assign(new Error(''), { name: 'NoApi' })); this.mic.catch(() => {}); return }
+    const AC = window.AudioContext || (window as any).webkitAudioContext
+    try { this.ctx = new AC({ sampleRate: 16000 }) } catch { this.ctx = new AC() }
+    void this.ctx!.resume().catch(() => {})
+    this.mic = md.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    this.mic.catch(() => {})
+  }
+
+  private release() {
+    const mic = this.mic
+    this.mic = undefined
+    mic?.then(s => s.getTracks().forEach(t => t.stop()), () => {})
+    this.stream?.getTracks().forEach(t => t.stop()); this.stream = undefined
+    void this.ctx?.close().catch(() => {}); this.ctx = undefined
+  }
+
   // The server recognizes: the microphone goes to it as 16-bit PCM in 40 ms frames.
   private async microphone() {
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      if (!this.mic) this.askMic()
+      const stream = this.stream = await this.mic!
       const AC = window.AudioContext || (window as any).webkitAudioContext
-      let ctx: AudioContext
-      try { ctx = new AC({ sampleRate: 16000 }) } catch { ctx = new AC() }
-      this.ctx = ctx
-      await ctx.resume().catch(() => {})
-      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })))
-      const node = new AudioWorkletNode(ctx, 'pcm16', { channelCount: 1, channelCountMode: 'explicit' }), mute = ctx.createGain()
+      let ctx = this.ctx!, source: MediaStreamAudioSourceNode
+      // Some browsers cannot join a 16 kHz context to a microphone of another rate: then the context takes the microphone's rate.
+      try { source = ctx.createMediaStreamSource(stream) } catch { void ctx.close().catch(() => {}); ctx = this.ctx = new AC(); source = ctx.createMediaStreamSource(stream) }
+      await Promise.race([ctx.resume().catch(() => {}), new Promise(r => setTimeout(r, 1500))])
+      const mute = ctx.createGain()
       mute.gain.value = 0
-      ctx.createMediaStreamSource(this.stream).connect(node); node.connect(mute); mute.connect(ctx.destination)
+      let node: AudioNode
+      try {
+        await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })))
+        const w = new AudioWorkletNode(ctx, 'pcm16', { channelCount: 1, channelCountMode: 'explicit' })
+        w.port.onmessage = e => { if (this.ws?.readyState === 1) this.ws.send(e.data) }
+        node = w
+      } catch {
+        // Without audio worklets (older Safari) a script processor converts the samples.
+        const sp = ctx.createScriptProcessor(2048, 1, 1)
+        sp.onaudioprocess = e => {
+          const ch = e.inputBuffer.getChannelData(0), out = new Int16Array(ch.length)
+          for (let k = 0; k < ch.length; k++) { const v = Math.max(-1, Math.min(1, ch[k])); out[k] = v < 0 ? v * 0x8000 : v * 0x7fff }
+          if (this.ws?.readyState === 1) this.ws.send(out.buffer)
+        }
+        node = sp
+      }
+      source.connect(node); node.connect(mute); mute.connect(ctx.destination)
       this.send({ t: 'mic', rate: ctx.sampleRate })
-      node.port.onmessage = e => { if (this.ws?.readyState === 1) this.ws.send(e.data) }
       this.set({ state: 'listening' })
-    } catch { this.fail('The microphone is not available') }
+    } catch (e: any) { this.fail(micError(e)) }
   }
 
   // The server has no recognition: the browser recognizes and sends text.
@@ -193,6 +229,16 @@ export class VoiceAgent extends HTMLElement {
     rec.onend = () => { if (this.rec === rec) try { rec.start() } catch {} }
     try { rec.start(); this.set({ state: 'listening' }) } catch { this.fail('The microphone is not available') }
   }
+}
+
+/** Says why the microphone did not start, so the person knows what to do. */
+export function micError(e: any) {
+  const n = e?.name
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'The microphone is blocked for this page: allow it in the browser settings for this site (or open the page in Safari or Chrome) and press the button again'
+  if (n === 'NoApi') return 'This browser does not give the microphone to pages: open the page in Safari or Chrome'
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No microphone was found'
+  if (n === 'NotReadableError' || n === 'AbortError') return 'The microphone is busy with another app'
+  return 'The microphone did not start' + (e?.message ? ': ' + e.message : '')
 }
 
 if (!customElements.get('voice-agent')) customElements.define('voice-agent', VoiceAgent)
