@@ -3,7 +3,9 @@ import type { Ear, Voice } from './types'
 
 export class FishError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
-type Common = { apiKey?: string; fetch?: typeof fetch }
+/** baseUrl: Fish Audio itself, or a proxy to a subscription (apiKey is then the proxy's access token). */
+type Common = { apiKey?: string; baseUrl?: string; fetch?: typeof fetch }
+const base = (o: Common) => { const u = o.baseUrl ?? process.env.FISH_API_URL ?? 'https://api.fish.audio'; return u.endsWith('/') ? u.slice(0, -1) : u }
 const key = (o: Common) => {
   const k = o.apiKey ?? process.env.FISH_API_KEY
   if (!k) throw new FishError(0, 'Fish Audio: set FISH_API_KEY')
@@ -16,7 +18,7 @@ export function fishVoice(o: Common & { model?: string; voice?: string; speed?: 
   return {
     async speak(text, signal) {
       const voice = o.voice ?? process.env.FISH_VOICE_ID
-      const res = await (o.fetch ?? fetch)('https://api.fish.audio/v1/tts', {
+      const res = await (o.fetch ?? fetch)(base(o) + '/v1/tts', {
         method: 'POST', signal,
         headers: { Authorization: 'Bearer ' + key(o), 'Content-Type': 'application/json', model: o.model ?? process.env.FISH_TTS_MODEL ?? 's2.1-pro-free' },
         body: JSON.stringify({ text, format: 'mp3', ...(voice ? { reference_id: voice } : {}), ...(o.speed ? { prosody: { speed: o.speed, volume: 0 } } : {}), ...(o.language ? { language: o.language } : {}) }),
@@ -32,7 +34,7 @@ export async function fishTranscribe(audio: Blob, o: Common & { model?: string; 
   const form = new FormData()
   form.append('audio', audio, 'speech')
   if (o.language) form.append('language', o.language)
-  const res = await (o.fetch ?? fetch)('https://api.fish.audio/v1/asr', {
+  const res = await (o.fetch ?? fetch)(base(o) + '/v1/asr', {
     method: 'POST', body: form,
     headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_ASR_MODEL ?? 'transcribe-2-pro' },
   })
@@ -44,7 +46,7 @@ export async function fishTranscribe(audio: Blob, o: Common & { model?: string; 
 export function fishEar(o: Common & { model?: string; language?: string } = {}): Ear {
   return {
     open({ rate, on }) {
-      const ws = new WebSocket('wss://api.fish.audio/v1/asr/realtime', { headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_STREAM_MODEL ?? 'transcribe-stream-2' } } as any)
+      const ws = new WebSocket(base(o).replace(/^http/, 'ws') + '/v1/asr/realtime', { headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_STREAM_MODEL ?? 'transcribe-stream-2' } } as any)
       ws.binaryType = 'arraybuffer'
       let ready = false, closed = false
       const waiting: Uint8Array[] = []

@@ -98,6 +98,40 @@ mind.hear({ type: 'draft', text: 'I was thinking' })           // the unfinished
 mind.hear({ type: 'final', text: 'I was thinking of moving.' }) // sealed
 ```
 
+## Proxy
+
+One Fish Audio subscription for several machines: the proxy holds the key, each caller holds an access token.
+
+```ts
+import { fishProxy } from 'voice-jsx-ai/proxy'
+
+const proxy = fishProxy()   // FISH_API_KEY and FISH_PROXY_TOKEN (comma separated for several callers)
+Bun.serve({
+  idleTimeout: 120,
+  websocket: proxy.websocket,
+  async fetch(req, server) {
+    const r = await proxy.handle(req, server)
+    return r === 'upgraded' ? undefined : r
+  },
+})
+```
+
+A caller uses it as Fish Audio itself, with the token in place of the key:
+
+```ts
+fishVoice({ baseUrl: 'https://voice.example.com', apiKey: token })   // or FISH_API_URL and FISH_API_KEY
+```
+
+| Passed to Fish Audio | |
+|---|---|
+| `POST /v1/tts` | text to speech |
+| `POST /v1/asr` | recognition of a recording |
+| `WS /v1/asr/realtime` | live recognition |
+| `WS /v1/tts/live` | live speech |
+| `GET /model`, `GET /model/:id` | voices |
+
+Anything else answers 404, a missing or wrong token 401.
+
 ## Run
 
 ```bash
