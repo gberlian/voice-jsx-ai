@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import type { CallOptions } from 'jsx-ai'
 import { Mind, type MindOptions } from './mind'
-import type { Ear, EarSession, Memory, Mouth, Voice } from './types'
+import type { Ear, EarSession, Memory, Mouth, Tool, Voice } from './types'
 
 export type VoiceServerOptions = {
   voice: Voice
@@ -9,6 +9,8 @@ export type VoiceServerOptions = {
   ear?: Ear
   memory?: (user: string) => Memory
   instructions?: string
+  /** Your own tools for the agent, e.g. weather() from voice-jsx-ai/tools. */
+  tools?: Tool[]
   call?: CallOptions
   mind?: Partial<MindOptions>
 }
@@ -48,7 +50,7 @@ export function voiceServer(o: VoiceServerOptions) {
             stop() { if (playing) send({ t: 'stop', id: playing.id }) },
           }
           const mind = new Mind({
-            instructions: o.instructions, call: o.call, memory: o.memory?.(String(m.user ?? 'guest')), ...o.mind, voice: o.voice, mouth,
+            instructions: o.instructions, call: o.call, tools: o.tools, memory: o.memory?.(String(m.user ?? 'guest')), ...o.mind, voice: o.voice, mouth,
             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e) },
           })
           ws.data.s = {

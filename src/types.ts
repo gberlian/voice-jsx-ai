@@ -39,4 +39,13 @@ export type MindEvent =
   | { type: 'prepared' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
   | { type: 'said'; id: number; text: string; cut: boolean }
   | { type: 'remembered'; note: string }
+  | { type: 'tool'; name: string; args: any; result: string; ms: number; failed: boolean }
   | { type: 'error'; text: string }
+
+/** A tool of your own for the agent: what it is for, what it takes, and the function that runs it and returns text. */
+export type Tool = {
+  name: string
+  description: string
+  params?: Record<string, { type: 'string' | 'number' | 'boolean'; description: string; required?: boolean }>
+  run(args: Record<string, any>, signal: AbortSignal): Promise<string> | string
+}

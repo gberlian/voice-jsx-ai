@@ -5,12 +5,14 @@
 import { fileMemory } from '../src/index'
 import { fishEar, fishVoice } from '../src/fish'
 import { voiceServer } from '../src/server'
+import { weather } from '../src/tools'
 
 const voice = voiceServer({
   voice: fishVoice(),
   ear: process.env.VOICE_EAR === 'browser' ? undefined : fishEar({ language: process.env.VOICE_LANGUAGE?.split('-')[0] }),
   memory: fileMemory(process.env.VOICE_MEMORY ?? '.voice-memory'),
   instructions: process.env.VOICE_INSTRUCTIONS,
+  tools: [weather()],
   call: { model: process.env.JSX_AI_MODEL ?? 'claude-haiku-5-5' },
 })
 

@@ -68,6 +68,27 @@ Bun.serve({
 
 The element dispatches every event of the agent as `voice` with the event in `detail` (`heard`, `thought`, `prepared`, `dropped`, `held`, `saying`, `said`, `remembered`, `call`, `error`).
 
+## Tools
+
+Give the agent tools of your own. The model calls them like its own; a result arrives in its following calls, and it answers from it.
+
+```ts
+import { weather } from 'voice-jsx-ai/tools'
+
+voiceServer({
+  voice: fishVoice(),
+  tools: [
+    weather(),                        // Open-Meteo, no key
+    {
+      name: 'orders',
+      description: 'Orders of this customer',
+      params: { status: { type: 'string', description: 'open or closed' } },
+      run: async ({ status }, signal) => JSON.stringify(await loadOrders(status, signal)),
+    },
+  ],
+})
+```
+
 ## Providers
 
 ```ts

@@ -4,6 +4,7 @@ import type { CallOptions } from 'jsx-ai'
 import type { EarEvent, Line, Memory, MindEvent, Mouth, Turn, Voice } from './types'
 
 type Reply = { text: string; toolCalls: readonly { name: string; args: any }[]; usage?: { inputTokens: number; outputTokens: number } }
+import type { Tool } from './types'
 export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
 
 export type MindOptions = {
@@ -11,6 +12,10 @@ export type MindOptions = {
   mouth: Mouth
   /** Who the agent is and what it is for. */
   instructions?: string
+  /** Your own tools (weather, search, your API). The model calls them like its own; each result is shown to it in the following calls. */
+  tools?: Tool[]
+  /** Longest a tool may run, ms (default 15000). */
+  toolTimeout?: number
   /** Long-term memory of this person. */
   memory?: Memory
   /** jsx-ai call options: model, timeouts. */
@@ -33,6 +38,7 @@ export type MindOptions = {
 
 const NL = `
 `
+const TOOL_RULES = `Some of your tools bring information from outside. Their result is not part of the call that asked for it: it appears under “Results of your tools” in a following call. While one runs you may say one short line that you are checking. Answer from the result once it is there, and never guess what it will be. Do not ask again for what is running or has come.`
 const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
 
 You act only through tools; call several at once when needed.
@@ -92,6 +98,7 @@ export class Mind {
   open = ''
   speaking?: Line
   private queue: Line[] = []
+  private results: { name: string; args: string; at: number; text?: string }[] = []
   private version = 0
   private sealed = 0
   private ids = 0
@@ -120,7 +127,7 @@ export class Mind {
   /** Reads the long-term memory and starts the loop; the first call may greet. */
   async start() {
     this.notes = (await this.o.memory?.read().catch(() => '')) ?? ''
-    this.emit({ type: 'system', text: (this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES })
+    this.emit({ type: 'system', text: this.system() })
     this.wake()
   }
 
@@ -199,18 +206,21 @@ export class Mind {
     for (const l of kept) L.push('#' + l.id + ' “' + l.text + '” · ' + (l.state === 'queued' ? 'about to be spoken'
       : 'prepared ' + secs(now - l.at) + ' ago · ' + (this.heard() - l.mark) + ' words heard since · '
         + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')))
+    if (this.results.length) L.push('', 'Results of your tools:', ...this.results.map(r => '- ' + r.name + ' ' + r.args + ' · ' + (r.text === undefined ? 'still running' : 'came ' + secs(now - r.at) + ' ago: ' + r.text)))
     if (this.thoughts.length) L.push('', 'Your recent thoughts:', ...this.thoughts.map(t => '- ' + t))
     return L.join(NL)
   }
 
   prompt(scene = this.scene()) {
     return <>
-      <system>{(this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES}</system>
+      <system>{this.system()}</system>
       <Tools />
+      {(this.o.tools ?? []).map(t => <tool name={t.name} description={t.description}>{Object.entries(t.params ?? {}).map(([k, p]) => <param name={k} type={p.type} {...(p.required ? { required: true } : {})}>{p.description}</param>)}</tool>)}
       <message role='user'>{scene}</message>
     </>
   }
 
+  private system() { return (this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES + (this.o.tools?.length ? NL + TOOL_RULES : '') }
   private heard() { return this.sealed + words(this.open).length }
   private quietSince() { return Math.max(this.heardAt, this.saidAt, this.began) }
   private emit(e: MindEvent) { try { this.o.on?.(e) } catch {} }
@@ -230,7 +240,9 @@ export class Mind {
 
   private act(name: string, a: Record<string, any>, fresh: boolean) {
     const ready = () => this.lines.find(l => l.id === Number(a.line) && l.state === 'ready')
-    if (name === 'think') this.note(String(a.thought ?? ''))
+    const own = this.o.tools?.find(t => t.name === name)
+    if (own) void this.use(own, a)
+    else if (name === 'think') this.note(String(a.thought ?? ''))
     else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
     else if (name === 'say') {
       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
@@ -242,6 +254,21 @@ export class Mind {
     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
     else if (name === 'remember') void this.remember(String(a.note ?? ''))
     else if (name === 'wait') this.pause = Math.min(60, Math.max(0.3, Number(a.seconds) || 1)) * 1000
+  }
+
+  // A tool of the host: its result is not part of this call; the scene of the following calls shows it.
+  private async use(tool: Tool, a: Record<string, any>) {
+    const args = JSON.stringify(a), at = this.now()
+    if (this.results.some(r => r.name === tool.name && r.args === args && at - r.at < 60_000)) return
+    const r: { name: string; args: string; at: number; text?: string } = { name: tool.name, args, at }
+    this.results.push(r); if (this.results.length > 6) this.results.shift()
+    let failed = false
+    try { r.text = String((await tool.run(a, AbortSignal.timeout(this.o.toolTimeout ?? 15_000))) ?? '').trim().slice(0, 1500) || '(empty)' }
+    catch (e) { failed = true; r.text = 'failed: ' + String((e as Error)?.message ?? e) }
+    if (this.closed) return
+    r.at = this.now()
+    this.emit({ type: 'tool', name: tool.name, args: a, result: r.text, ms: r.at - at, failed })
+    this.rounds = 0; this.wake()
   }
 
   private prepare(text: string, after?: number) {

@@ -132,6 +132,7 @@ export class VoiceAgent extends HTMLElement {
         const state = e.type === 'saying' ? 'speaking' : e.type === 'dropped' ? 'dropped' : e.cut ? 'cut' : 'said'
         this.set({ items: v.items.map(i => (i.kind === 'line' && i.id === e.id ? { ...i, state } : i)) })
       }
+      else if (e.type === 'tool') this.set({ items: [...v.items, { kind: 'thought' as const, id: 0, text: e.name + ' ' + JSON.stringify(e.args) + ' → ' + e.result, state: '' }].slice(-60) })
       else if (e.type === 'system') this.set({ system: e.text })
       else if (e.type === 'call') this.set({ calls: [{ ...e, n: ++this.count, at: new Date().toLocaleTimeString() }, ...v.calls].slice(0, 80) })
       else if (e.type === 'error') this.set({ error: e.text })

@@ -76,3 +76,16 @@ test('turns beyond the short-term limit are folded into the earlier part', () =>
   expect(scene.split('Conversation:')[1]).not.toContain('фраза номер 1')
   expect(scene.split('Conversation:')[1]).toContain('фраза номер 6')
 })
+
+test('a tool given to the agent runs when the model calls it, and its result is in the next scene', async () => {
+  const asked: any[] = []
+  const s = setup([[{ name: 'weather', args: { place: 'Казань' } }]], {
+    tools: [{ name: 'weather', description: 'Weather in a place', params: { place: { type: 'string', description: 'City', required: true } }, run: async a => { asked.push(a); return '−5 °C, снег' } }],
+  })
+  s.mind.hear({ type: 'final', text: 'Какая погода в Казани?' })
+  await s.mind.think(); await settle()
+  expect(asked).toEqual([{ place: 'Казань' }])
+  expect(s.mind.scene()).toContain('weather {"place":"Казань"}')
+  expect(s.mind.scene()).toContain('−5 °C, снег')
+  expect(s.events.some(e => e.type === 'tool' && e.name === 'weather' && !e.failed)).toBe(true)
+})
