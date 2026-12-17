@@ -1,0 +1,31 @@
+{
+  "name": "voice-jsx-ai",
+  "version": "0.1.0",
+  "description": "A voice agent as a jsx-ai loop: it thinks over ongoing speech, prepares lines with tools and speaks them through Fish Audio or any other speech provider",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fish": "./src/fish.ts",
+    "./server": "./src/server.ts",
+    "./element": "./src/element.tsx"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "build": "bun run scripts/build.ts",
+    "demo": "bun run examples/server.ts"
+  },
+  "dependencies": {
+    "@msgpack/msgpack": "^3.1.3",
+    "jsx-ai": "^0.23.1",
+    "tradjs": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}

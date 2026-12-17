@@ -1,0 +1,353 @@
+// @jsxImportSource jsx-ai
+import { callLLM } from 'jsx-ai'
+import type { CallOptions } from 'jsx-ai'
+import type { EarEvent, Line, Memory, MindEvent, Mouth, Turn, Voice } from './types'
+
+type Reply = { text: string; toolCalls: readonly { name: string; args: any }[]; usage?: { inputTokens: number; outputTokens: number } }
+export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
+
+export type MindOptions = {
+  voice: Voice
+  mouth: Mouth
+  /** Who the agent is and what it is for. */
+  instructions?: string
+  /** Long-term memory of this person. */
+  memory?: Memory
+  /** jsx-ai call options: model, timeouts. */
+  call?: CallOptions
+  /** The model call; tests pass a scripted one. */
+  llm?: Model
+  on?: (e: MindEvent) => void
+  now?: () => number
+  /** Turns kept word for word; older ones are folded (default 16). */
+  shortTurns?: number
+  /** Size the long-term memory is condensed to, in characters (default 3000). */
+  memoryChars?: number
+  /** Least time between two calls, ms (default 400). */
+  pace?: number
+  /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 90000). */
+  idle?: number
+  /** false: nothing runs by timer; call think() and release() yourself. */
+  auto?: boolean
+}
+
+const NL = `
+`
+const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
+
+You act only through tools; call several at once when needed.
+- While the person is talking, prepare the line you would say if they stopped here. Its voice is made at once, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
+- You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call.
+- Do not speak in the middle of their phrase unless it matters; then use say with over=true.
+- If they talk over your voice and want the turn, call stop.
+- When there is nothing to do, call wait with the seconds after which you want to look again.
+- remember keeps a fact about the person for later conversations. think keeps one sentence of reasoning for your next call.
+A new line gets its number only after the call that prepared it: to speak at once what is not prepared yet, use say with text.
+Lines are heard, not read: plain spoken words, no lists or markup, one to three sentences, in the language the person speaks. Never prepare what you have already said or prepared.`
+
+const Tools = () => <>
+  <tool name='prepare' description='Write a line you may say soon. Its voice is made at once.'>
+    <param name='text' type='string' required>The line, as it will be spoken</param>
+    <param name='after_silence' type='number'>Seconds of silence after which the line speaks by itself. Leave out to decide later with say.</param>
+  </tool>
+  <tool name='say' description='Speak now: a prepared line by its number, or a new text.'>
+    <param name='line' type='number'>Number of a prepared line</param>
+    <param name='text' type='string'>A new line, when no prepared one fits</param>
+    <param name='over' type='boolean'>true to speak although the person is talking</param>
+  </tool>
+  <tool name='drop' description='Remove a prepared line that no longer fits.'>
+    <param name='line' type='number' required>Its number</param>
+  </tool>
+  <tool name='stop' description='Stop your own voice at once.'>
+    <param name='why' type='string'>Why</param>
+  </tool>
+  <tool name='remember' description='Keep a fact about the person for future conversations.'>
+    <param name='note' type='string' required>The fact, one sentence</param>
+  </tool>
+  <tool name='think' description='Keep one short sentence of your reasoning; you will see it on the next calls.'>
+    <param name='thought' type='string' required>The thought</param>
+  </tool>
+  <tool name='wait' description='Look again after this many seconds if nothing new is heard.'>
+    <param name='seconds' type='number' required>Seconds</param>
+  </tool>
+</>
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
+const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x => x.isWordLike).map(x => x.segment)
+const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
+const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
+const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
+
+/** One conversation: what was heard, the lines prepared, the two memories, and the loop that calls the model over them. */
+export class Mind {
+  turns: Turn[] = []
+  lines: Line[] = []
+  thoughts: string[] = []
+  /** Short-term memory that no longer fits word for word. */
+  earlier = ''
+  /** Long-term memory. */
+  notes = ''
+  /** The phrase the person has not finished. */
+  open = ''
+  speaking?: Line
+  private queue: Line[] = []
+  private version = 0
+  private sealed = 0
+  private ids = 0
+  private began: number
+  private heardAt = -Infinity
+  private saidAt = -Infinity
+  private lastSaid = ''
+  private lastCall = -Infinity
+  private pause?: number
+  private rounds = 0
+  private busy = false
+  private again = false
+  private closed = false
+  private folding = false
+  private timer?: ReturnType<typeof setTimeout>
+  private fuse?: ReturnType<typeof setTimeout>
+  private now: () => number
+  private llm: Model
+
+  constructor(private o: MindOptions) {
+    this.now = o.now ?? Date.now
+    this.llm = o.llm ?? callLLM
+    this.began = this.now()
+  }
+
+  /** Reads the long-term memory and starts the loop; the first call may greet. */
+  async start() {
+    this.notes = (await this.o.memory?.read().catch(() => '')) ?? ''
+    this.wake()
+  }
+
+  close() {
+    this.closed = true
+    clearTimeout(this.timer); clearTimeout(this.fuse)
+    for (const l of this.lines) l.cancel()
+    if (this.speaking) this.o.mouth.stop()
+  }
+
+  /** What recognition hears. */
+  hear(e: EarEvent) {
+    const t = this.now()
+    if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
+    if (e.type === 'speech') { this.heardAt = t; return this.arm() }
+    const text = e.text.trim()
+    if (!text || this.echo(text)) return
+    const same = words(text).join(' ') === words(this.open).join(' ')
+    if (e.type === 'draft') { if (same) return; this.open = text }
+    else {
+      this.open = ''; this.sealed += words(text).length
+      this.turns.push({ who: 'person', text, at: t }); this.fold()
+    }
+    // A final with the words of its draft is not new sound: the silence keeps counting.
+    if (!same) { this.version++; this.heardAt = t }
+    this.rounds = 0
+    this.emit({ type: 'heard', text, final: e.type === 'final' })
+    this.arm(); this.wake()
+  }
+
+  /** One call of the model over the present moment. */
+  async think() {
+    const version = this.version, at = this.now()
+    this.lastCall = at
+    this.emit({ type: 'thinking' })
+    const res = await this.llm(this.prompt(), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
+    if (this.closed) return
+    // The person went on while the model was thinking: what it decided to say now is held.
+    const fresh = version === this.version
+    this.pause = undefined
+    this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0 })
+    const calls = res.toolCalls ?? []
+    if (!calls.length && res.text?.trim()) this.note(res.text.trim())
+    for (const c of calls) this.act(c.name, c.args ?? {}, fresh)
+    for (const l of this.lines) if (l.state === 'ready') l.seen = version
+    this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
+    this.arm()
+  }
+
+  /** Speaks the prepared line whose silence has come. */
+  release() {
+    const l = this.due()
+    if (!l || this.now() - this.quietSince() < l.after! * 1000) return false
+    this.say(l)
+    return true
+  }
+
+  /** The moment as the model sees it. */
+  scene() {
+    const now = this.now(), L: string[] = []
+    L.push('Long-term memory (earlier conversations):', this.notes || '(nothing yet)', '')
+    if (this.earlier) L.push('Earlier in this conversation:', this.earlier.trim(), '')
+    L.push('Conversation:')
+    if (!this.turns.length) L.push('(nothing has been said yet)')
+    for (const t of this.turns) L.push('[' + clock(t.at - this.began) + '] ' + (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text)
+    L.push('', 'Now ' + clock(now - this.began) + '.')
+    if (this.open) L.push('The person is saying (unfinished): “' + this.open + '”')
+    else if (this.turns.at(-1)?.who === 'person') L.push('The last phrase of the person is finished.')
+    L.push(Number.isFinite(this.heardAt) ? 'Their last word was ' + secs(now - this.heardAt) + ' ago.' : 'The person has not spoken yet.')
+    if (this.speaking) L.push('Your voice is playing: “' + this.speaking.text + '”')
+    else L.push(Number.isFinite(this.saidAt) ? 'Your voice is not playing. Your last line ended ' + secs(now - this.saidAt) + ' ago.' : 'You have not spoken yet.')
+    L.push('', 'Your prepared lines:')
+    const kept = this.lines.filter(l => l.state === 'ready' || l.state === 'queued')
+    if (!kept.length) L.push('(none)')
+    for (const l of kept) L.push('#' + l.id + ' “' + l.text + '” · ' + (l.state === 'queued' ? 'about to be spoken'
+      : 'prepared ' + secs(now - l.at) + ' ago · ' + (this.heard() - l.mark) + ' words heard since · '
+        + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')))
+    if (this.thoughts.length) L.push('', 'Your recent thoughts:', ...this.thoughts.map(t => '- ' + t))
+    return L.join(NL)
+  }
+
+  prompt() {
+    return <>
+      <system>{(this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES}</system>
+      <Tools />
+      <message role='user'>{this.scene()}</message>
+    </>
+  }
+
+  private heard() { return this.sealed + words(this.open).length }
+  private quietSince() { return Math.max(this.heardAt, this.saidAt, this.began) }
+  private emit(e: MindEvent) { try { this.o.on?.(e) } catch {} }
+  private note(text: string) {
+    if (!text.trim()) return
+    this.thoughts.push(text.trim()); if (this.thoughts.length > 5) this.thoughts.shift()
+    this.emit({ type: 'thought', text: text.trim() })
+  }
+
+  // Her own voice coming back through the microphone is not the person.
+  private echo(text: string) {
+    const own = this.speaking?.text ?? (this.now() - this.saidAt < 2500 ? this.lastSaid : '')
+    if (!own) return false
+    const mine = new Set(words(own)), w = words(text)
+    return w.length > 0 && w.filter(x => mine.has(x)).length / w.length >= 0.7
+  }
+
+  private act(name: string, a: Record<string, any>, fresh: boolean) {
+    const ready = () => this.lines.find(l => l.id === Number(a.line) && l.state === 'ready')
+    if (name === 'think') this.note(String(a.thought ?? ''))
+    else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
+    else if (name === 'say') {
+      const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
+      if (!l) return
+      if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
+      this.say(l)
+    }
+    else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
+    else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
+    else if (name === 'remember') void this.remember(String(a.note ?? ''))
+    else if (name === 'wait') this.pause = Math.min(60, Math.max(0.3, Number(a.seconds) || 1)) * 1000
+  }
+
+  private prepare(text: string, after?: number) {
+    text = text.trim()
+    if (!text) return
+    const key = words(text).join(' ')
+    const same = this.lines.find(l => l.state === 'ready' && words(l.text).join(' ') === key)
+    if (same) { if (after !== undefined && Number.isFinite(after)) same.after = Math.max(0, after); return same }
+    if (key === words(this.lastSaid).join(' ')) return
+    const stop = new AbortController()
+    const line: Line = {
+      id: ++this.ids, text, at: this.now(), mark: this.heard(), seen: -1, state: 'ready',
+      after: after !== undefined && Number.isFinite(after) ? Math.max(0, after) : undefined,
+      audio: this.o.voice.speak(text, stop.signal), cancel: () => stop.abort(),
+    }
+    line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
+    this.lines.push(line)
+    this.emit({ type: 'prepared', id: line.id, text, after: line.after })
+    return line
+  }
+
+  private say(l: Line) { l.state = 'queued'; this.queue.push(l); void this.pump() }
+
+  private async pump() {
+    if (this.speaking || this.closed) return
+    const line = this.queue.shift()
+    if (!line) return
+    line.state = 'speaking'; this.speaking = line; clearTimeout(this.fuse)
+    this.emit({ type: 'saying', id: line.id, text: line.text })
+    let end: 'done' | 'cut' | 'failed' = 'failed'
+    try { end = await this.o.mouth.play(line, await line.audio) }
+    catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
+    this.speaking = undefined; line.state = 'spoken'; this.saidAt = this.now(); this.rounds = 0
+    if (end !== 'failed') {
+      this.lastSaid = line.text
+      this.turns.push({ who: 'agent', text: line.text + (end === 'cut' ? ' … (cut off)' : ''), at: this.saidAt })
+      this.emit({ type: 'said', id: line.id, text: line.text, cut: end === 'cut' })
+      this.fold()
+    }
+    if (this.queue.length) void this.pump()
+    else { this.arm(); this.wake() }
+  }
+
+  // The line that would speak by itself: only one that a call has seen together with every word heard so far.
+  private due() {
+    if (this.speaking || this.queue.length) return
+    return this.lines.filter(l => l.state === 'ready' && l.after !== undefined && l.seen === this.version).sort((a, b) => a.after! - b.after!)[0]
+  }
+  private arm() {
+    clearTimeout(this.fuse)
+    if (this.closed || this.o.auto === false) return
+    const l = this.due()
+    if (!l) return
+    this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(0, this.quietSince() + l.after! * 1000 - this.now()) + 5)
+  }
+
+  private async remember(note: string) {
+    note = note.trim()
+    if (!note) return
+    this.notes = (this.notes ? this.notes + NL : '') + '- ' + note
+    this.emit({ type: 'remembered', note })
+    const limit = this.o.memoryChars ?? 3000
+    if (this.notes.length > limit) this.notes = await this.condense(this.notes, limit, 'what is known about the person')
+    await this.o.memory?.write(this.notes).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
+  }
+
+  // Short-term memory: the newest turns stay word for word, older ones become a summary.
+  private fold() {
+    const short = this.o.shortTurns ?? 16
+    if (this.turns.length <= short) return
+    const old = this.turns.splice(0, this.turns.length - Math.ceil(short / 2))
+    this.earlier += old.map(t => (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text).join(NL) + NL
+    if (this.earlier.length <= 1600 || this.folding) return
+    this.folding = true
+    const text = this.earlier
+    void this.condense(text, 800, 'the earlier part of this conversation')
+      .then(s => { this.earlier = s + NL + this.earlier.slice(text.length) })
+      .finally(() => { this.folding = false })
+  }
+
+  private async condense(text: string, chars: number, what: string) {
+    try {
+      const r = await this.llm(<>
+        <system>{'Rewrite ' + what + ' in at most ' + chars + ' characters. Keep every fact, name, number, wish and promise; drop repetition. Answer with the rewritten text only.'}</system>
+        <message role='user'>{text}</message>
+      </>, { maxTokens: 700, timeoutMs: 20_000, ...this.o.call })
+      return r.text?.trim() || text.slice(-chars)
+    } catch { return text.slice(-chars) }
+  }
+
+  /** Asks for a call: at once after a word, later in silence. */
+  wake(delay = 0) {
+    if (this.closed || this.o.auto === false) return
+    if (this.busy) { if (!delay) this.again = true; return }
+    clearTimeout(this.timer)
+    const at = Math.max(this.now() + delay, this.lastCall + (this.o.pace ?? 400))
+    this.timer = setTimeout(() => void this.round(), Math.max(0, at - this.now()))
+  }
+
+  private async round() {
+    if (this.busy || this.closed) return
+    this.busy = true; this.again = false
+    try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
+    this.busy = false
+    if (this.closed) return
+    if (this.again) return this.wake()
+    // While her voice plays, the next call comes with the next word or with the end of the line.
+    if (this.speaking) return
+    if (this.now() - this.quietSince() > (this.o.idle ?? 90_000)) return
+    this.wake(this.pause ?? BACKOFF[Math.min(this.rounds++, BACKOFF.length - 1)]!)
+  }
+}

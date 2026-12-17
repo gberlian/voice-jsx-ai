@@ -1,0 +1,74 @@
+import { decode, encode } from '@msgpack/msgpack'
+import type { Ear, Voice } from './types'
+
+export class FishError extends Error { constructor(readonly status: number, message: string) { super(message) } }
+
+type Common = { apiKey?: string; fetch?: typeof fetch }
+const key = (o: Common) => {
+  const k = o.apiKey ?? process.env.FISH_API_KEY
+  if (!k) throw new FishError(0, 'Fish Audio: set FISH_API_KEY')
+  return k
+}
+const strip = (s: unknown) => String(s ?? '').replace(/<[|][^|]*[|]>/g, '').split(' ').filter(Boolean).join(' ')
+
+/** Text to speech. s2.1-pro-free costs nothing; drama-3 is the expressive paid model. */
+export function fishVoice(o: Common & { model?: string; voice?: string; speed?: number; language?: string } = {}): Voice {
+  return {
+    async speak(text, signal) {
+      const voice = o.voice ?? process.env.FISH_VOICE_ID
+      const res = await (o.fetch ?? fetch)('https://api.fish.audio/v1/tts', {
+        method: 'POST', signal,
+        headers: { Authorization: 'Bearer ' + key(o), 'Content-Type': 'application/json', model: o.model ?? process.env.FISH_TTS_MODEL ?? 's2.1-pro-free' },
+        body: JSON.stringify({ text, format: 'mp3', ...(voice ? { reference_id: voice } : {}), ...(o.speed ? { prosody: { speed: o.speed, volume: 0 } } : {}), ...(o.language ? { language: o.language } : {}) }),
+      })
+      if (!res.ok) throw new FishError(res.status, 'Fish Audio speech: ' + res.status + ' ' + (await res.text()).slice(0, 200))
+      return { bytes: new Uint8Array(await res.arrayBuffer()), mime: 'audio/mpeg' }
+    },
+  }
+}
+
+/** Recognition of one recording. */
+export async function fishTranscribe(audio: Blob, o: Common & { model?: string; language?: string } = {}) {
+  const form = new FormData()
+  form.append('audio', audio, 'speech')
+  if (o.language) form.append('language', o.language)
+  const res = await (o.fetch ?? fetch)('https://api.fish.audio/v1/asr', {
+    method: 'POST', body: form,
+    headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_ASR_MODEL ?? 'transcribe-2-pro' },
+  })
+  if (!res.ok) throw new FishError(res.status, 'Fish Audio recognition: ' + res.status + ' ' + (await res.text()).slice(0, 200))
+  return strip(((await res.json()) as { text?: string }).text)
+}
+
+/** Live recognition: PCM in, drafts of the unfinished phrase and sealed phrases out. */
+export function fishEar(o: Common & { model?: string; language?: string } = {}): Ear {
+  return {
+    open({ rate, on }) {
+      const ws = new WebSocket('wss://api.fish.audio/v1/asr/realtime', { headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_STREAM_MODEL ?? 'transcribe-stream-2' } } as any)
+      ws.binaryType = 'arraybuffer'
+      let ready = false, closed = false
+      const waiting: Uint8Array[] = []
+      const send = (m: object) => { try { ws.send(encode(m)) } catch {} }
+      ws.onopen = () => send({
+        type: 'config', audio: { format: 'pcm_s16le', sample_rate: rate, channels: 1 },
+        ...(o.language ? { language_hints: [o.language] } : {}),
+        turn_detection: { mode: 'auto', eager: true },
+        results: { drafts: true, diarize: false, primary_speaker: false, tag_audio_events: false },
+      })
+      ws.onmessage = e => {
+        let m: any
+        try { m = decode(new Uint8Array(e.data as ArrayBuffer)) } catch { return }
+        if (m.type === 'session_started') { ready = true; for (const pcm of waiting) send({ type: 'audio', data: pcm }); waiting.length = 0 }
+        else if (m.type === 'speech_start' || m.type === 'turn_resumed') on({ type: 'speech' })
+        else if (m.type === 'draft' || m.type === 'eager_end_of_turn') on({ type: 'draft', text: strip(m.text) })
+        else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
+      }
+      ws.onerror = () => {}
+      ws.onclose = () => { if (!closed) on({ type: 'closed', reason: ready ? 'Fish Audio closed the recognition session' : 'Fish Audio refused the recognition session' }) }
+      return {
+        audio(pcm) { if (ready) send({ type: 'audio', data: pcm }); else { waiting.push(pcm); if (waiting.length > 250) waiting.shift() } },
+        close() { closed = true; if (ready) send({ type: 'audio_done' }); setTimeout(() => { try { ws.close() } catch {} }, 500) },
+      }
+    },
+  }
+}

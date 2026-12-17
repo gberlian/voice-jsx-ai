@@ -1,0 +1,41 @@
+export type Audio = { bytes: Uint8Array; mime: string }
+
+/** Text to speech. Fish Audio is one implementation; anything that returns audio for a text fits. */
+export interface Voice { speak(text: string, signal?: AbortSignal): Promise<Audio> }
+
+export type EarEvent = { type: 'speech' } | { type: 'draft' | 'final'; text: string } | { type: 'closed'; reason: string }
+export interface EarSession { audio(pcm: Uint8Array): void; close(): void }
+/** Live speech recognition over 16-bit mono PCM. A draft is the whole unfinished phrase, a final seals it. */
+export interface Ear { open(o: { rate: number; on(e: EarEvent): void }): EarSession }
+
+/** Long-term memory: one text per person that outlives the conversation. */
+export interface Memory { read(): Promise<string>; write(text: string): Promise<void> }
+
+/** A line the agent has prepared: its voice is being made or is ready. */
+export type Line = {
+  id: number; text: string; at: number
+  /** Words heard from the person when it was prepared. */
+  mark: number
+  /** The latest state of the person's words a call has seen this line with. */
+  seen: number
+  /** Seconds of silence after which it speaks by itself. */
+  after?: number
+  state: 'ready' | 'queued' | 'speaking' | 'spoken' | 'dropped'
+  audio: Promise<Audio>
+  cancel(): void
+}
+
+/** Where a line is played. Resolves when it was played to the end (done) or stopped (cut). */
+export interface Mouth { play(line: Line, audio: Audio): Promise<'done' | 'cut'>; stop(): void }
+
+export type Turn = { who: 'person' | 'agent'; text: string; at: number }
+
+export type MindEvent =
+  | { type: 'heard'; text: string; final: boolean }
+  | { type: 'thinking' }
+  | { type: 'call'; ms: number; input: number; output: number }
+  | { type: 'thought'; text: string }
+  | { type: 'prepared' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
+  | { type: 'said'; id: number; text: string; cut: boolean }
+  | { type: 'remembered'; note: string }
+  | { type: 'error'; text: string }
