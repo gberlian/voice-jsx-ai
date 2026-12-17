@@ -8,7 +8,6 @@
     ".": "./src/index.ts",
     "./fish": "./src/fish.ts",
     "./server": "./src/server.ts",
-    "./proxy": "./src/proxy.ts",
     "./element": "./src/element.tsx"
   },
   "files": [
