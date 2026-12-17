@@ -28,8 +28,12 @@ export type MindOptions = {
   shortTurns?: number
   /** Size the long-term memory is condensed to, in characters (default 3000). */
   memoryChars?: number
-  /** Least time between two calls, ms (default 400). */
-  pace?: number
+  /** Least time between two calls, ms (default 400); a function is read before every call. */
+  pace?: number | (() => number)
+  /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
+  gather?: number | (() => number)
+  /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
+  backoff?: number[] | (() => number[])
   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
   idle?: number
   /** false: nothing runs by timer; call think() and release() yourself. */
@@ -84,6 +88,8 @@ const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x =>
 const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
 const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
 const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
+/** An option given as a value or as a function read each time. */
+const read = <T,>(v: T | (() => T) | undefined, d: T): T => (v === undefined ? d : typeof v === 'function' ? (v as () => T)() : v)
 
 /** One conversation: what was heard, the lines prepared, the two memories, and the loop that calls the model over them. */
 export class Mind {
@@ -157,8 +163,11 @@ export class Mind {
     if (!same) { this.version++; this.heardAt = t }
     this.rounds = 0
     this.emit({ type: 'heard', text, final: e.type === 'final' })
-    this.arm(); this.wake()
+    this.arm(); this.listen()
   }
+
+  /** A new word: the call waits gather ms for more words, or comes at once. */
+  private listen() { if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0)) }
 
   /** One call of the model over the present moment. */
   async think() {
@@ -369,7 +378,7 @@ export class Mind {
     if (this.closed || this.o.auto === false) return
     if (this.busy) { if (!delay) this.again = true; return }
     clearTimeout(this.timer)
-    const at = Math.max(this.now() + delay, this.lastCall + (this.o.pace ?? 400))
+    const at = Math.max(this.now() + delay, this.lastCall + read(this.o.pace, 400))
     this.timer = setTimeout(() => void this.round(), Math.max(0, at - this.now()))
   }
 
@@ -379,10 +388,11 @@ export class Mind {
     try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
     this.busy = false
     if (this.closed) return
-    if (this.again) return this.wake()
+    if (this.again) return this.wake(read(this.o.gather, 0))
     // While her voice plays, the next call comes with the next word or with the end of the line.
     if (this.speaking) return
     if (this.now() - this.quietSince() > (this.o.idle ?? 600_000)) return
-    this.wake(this.pause ?? BACKOFF[Math.min(this.rounds++, BACKOFF.length - 1)]!)
+    const silence = read(this.o.backoff, BACKOFF)
+    this.wake(this.pause ?? silence[Math.min(this.rounds++, silence.length - 1)] ?? 800)
   }
 }

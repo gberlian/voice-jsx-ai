@@ -100,3 +100,19 @@ test('instructions given as a function are read again before every call, and a c
   const systems = s.events.filter(e => e.type === 'system').map(e => (e as any).text.split('\n')[0])
   expect(systems).toEqual(['Тебя зовут София.', 'Тебя зовут Ольга.'])
 })
+
+test('a heard word waits for more words for gather ms before the call, and backoff sets the checks in silence', async () => {
+  let calls = 0
+  const mind = new Mind({
+    llm: async () => { calls++; return { text: '', toolCalls: [] } }, gather: () => 100, backoff: () => [5000],
+    voice: { speak: async () => ({ bytes: new Uint8Array([1]), mime: 'audio/mpeg' }) },
+    mouth: { play: async () => 'done', stop() {} },
+  })
+  for (const t of ['Я', 'Я думаю', 'Я думаю переехать']) { mind.hear({ type: 'draft', text: t }); await Bun.sleep(30) }
+  expect(calls).toBe(0)
+  await Bun.sleep(150)
+  expect(calls).toBe(1)
+  await Bun.sleep(300)
+  expect(calls).toBe(1)
+  mind.close()
+})
