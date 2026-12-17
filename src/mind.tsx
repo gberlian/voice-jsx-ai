@@ -32,6 +32,8 @@ export type MindOptions = {
   pace?: number | (() => number)
   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
   gather?: number | (() => number)
+  /** New words a draft needs before it calls the model (default 3); a finished phrase calls at once. */
+  minWords?: number
   /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
   backoff?: number[] | (() => number[])
   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
@@ -116,6 +118,7 @@ export class Mind {
   private pause?: number
   private shown = ''
   private rounds = 0
+  private calledWords = 0
   private busy = false
   private again = false
   private closed = false
@@ -163,16 +166,20 @@ export class Mind {
     if (!same) { this.version++; this.heardAt = t }
     this.rounds = 0
     this.emit({ type: 'heard', text, final: e.type === 'final' })
-    this.arm(); this.listen()
+    this.arm(); this.listen(e.type === 'final')
   }
 
   /** A new word: the call waits gather ms for more words, or comes at once. */
-  private listen() { if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0)) }
+  private listen(final = false) {
+    // Noise and single words do not call the model: it waits for a finished phrase or minWords new words.
+    if (!final && this.sealed + words(this.open).length - this.calledWords < (this.o.minWords ?? 3)) return
+    if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0))
+  }
 
   /** One call of the model over the present moment. */
   async think() {
     const version = this.version, at = this.now()
-    this.lastCall = at
+    this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
     const scene = this.scene()
     // The instructions changed since the last call: the new text is announced and used from this call on.
@@ -393,6 +400,8 @@ export class Mind {
     if (this.speaking) return
     if (this.now() - this.quietSince() > (this.o.idle ?? 600_000)) return
     const silence = read(this.o.backoff, BACKOFF)
-    this.wake(this.pause ?? silence[Math.min(this.rounds++, silence.length - 1)] ?? 800)
+    // The silence schedule runs once; after its last check she waits for the next words.
+    if (this.pause == null && this.rounds >= silence.length) return
+    this.wake(this.pause ?? silence[this.rounds++] ?? 800)
   }
 }
