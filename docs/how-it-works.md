@@ -19,8 +19,8 @@
 > export type MindOptions = {
 >   voice: Voice
 >   mouth: Mouth
->   /** Who the agent is and what it is for. */
->   instructions?: string
+>   /** Who the agent is and what it is for. A function is read again before every model call, so its text can change mid-conversation. */
+>   instructions?: string | (() => string)
 >   /** Your own tools (weather, search, your API). The model calls them like its own; each result is shown to it in the following calls. */
 >   tools?: Tool[]
 >   /** Longest a tool may run, ms (default 15000). */
@@ -108,7 +108,7 @@ Added when the host gives tools:
 
 ## Hearing
 
-> voice-jsx-ai/src/mind.tsx · L142-L159
+> voice-jsx-ai/src/mind.tsx · L144-L161
 >
 > ```typescript
 >   hear(e: EarEvent) {
@@ -133,7 +133,7 @@ Added when the host gives tools:
 
 ## One call
 
-> voice-jsx-ai/src/mind.tsx · L162-L179
+> voice-jsx-ai/src/mind.tsx · L164-L184
 >
 > ```typescript
 >   async think() {
@@ -141,6 +141,9 @@ Added when the host gives tools:
 >     this.lastCall = at
 >     this.emit({ type: 'thinking' })
 >     const scene = this.scene()
+>     // The instructions changed since the last call: the new text is announced and used from this call on.
+>     const system = this.system()
+>     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
 >     const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
 >     if (this.closed) return
 >     // The person went on while the model was thinking: what it decided to say now is held.
@@ -158,7 +161,7 @@ Added when the host gives tools:
 
 ## The moment as the model sees it
 
-> voice-jsx-ai/src/mind.tsx · L190-L221
+> voice-jsx-ai/src/mind.tsx · L195-L226
 >
 > ```typescript
 >   scene() {
@@ -197,7 +200,7 @@ Added when the host gives tools:
 
 ## Carrying out its tool calls
 
-> voice-jsx-ai/src/mind.tsx · L241-L257
+> voice-jsx-ai/src/mind.tsx · L246-L262
 >
 > ```typescript
 >   private act(name: string, a: Record<string, any>, fresh: boolean) {
@@ -221,7 +224,7 @@ Added when the host gives tools:
 
 ## Preparing and speaking a line
 
-> voice-jsx-ai/src/mind.tsx · L274-L313
+> voice-jsx-ai/src/mind.tsx · L279-L318
 >
 > ```typescript
 >   private prepare(text: string, after?: number) {
@@ -268,7 +271,7 @@ Added when the host gives tools:
 
 ## A line that speaks by itself
 
-> voice-jsx-ai/src/mind.tsx · L182-L187
+> voice-jsx-ai/src/mind.tsx · L187-L192
 >
 > ```typescript
 >   release() {
@@ -279,7 +282,7 @@ Added when the host gives tools:
 >   }
 > ```
 
-> voice-jsx-ai/src/mind.tsx · L315-L326
+> voice-jsx-ai/src/mind.tsx · L320-L331
 >
 > ```typescript
 >   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
@@ -310,7 +313,7 @@ Added when the host gives tools:
 > }
 > ```
 
-> voice-jsx-ai/src/mind.tsx · L259-L272
+> voice-jsx-ai/src/mind.tsx · L264-L277
 >
 > ```typescript
 >   // A tool of the host: its result is not part of this call; the scene of the following calls shows it.
@@ -362,7 +365,7 @@ The included weather tool:
 | Long-term | one Markdown file per person, written by `remember`, condensed over 3000 characters | below, `src/memory.ts` |
 | Short-term | the newest turns word for word, older ones folded into a summary | below |
 
-> voice-jsx-ai/src/mind.tsx · L328-L350
+> voice-jsx-ai/src/mind.tsx · L333-L355
 >
 > ```typescript
 >   private async remember(note: string) {
@@ -392,7 +395,7 @@ The included weather tool:
 
 ## When the next call comes
 
-> voice-jsx-ai/src/mind.tsx · L362-L382
+> voice-jsx-ai/src/mind.tsx · L367-L387
 >
 > ```typescript
 >   /** Asks for a call: at once after a word, later in silence. */
@@ -424,10 +427,11 @@ The included weather tool:
 |---|---|
 | `hello`, `mic`, audio frames, `draft`, `final`, `played` | `ready`, `say` (text and audio), `stop`, `mind` (every event of the loop) |
 
-> voice-jsx-ai/src/server.ts · L26-L76
+> voice-jsx-ai/src/server.ts · L29-L81
 >
 > ```typescript
 > export function voiceServer(o: VoiceServerOptions) {
+>   let conversations = 0
 >   return {
 >     /** Answers .../voice (the socket) and .../voice-agent.js; null for any other request. */
 >     async handle(req: Request, server: { upgrade(req: Request, o?: any): boolean }): Promise<Response | 'upgraded' | null> {
@@ -453,9 +457,10 @@ The included weather tool:
 >             }),
 >             stop() { if (playing) send({ t: 'stop', id: playing.id }) },
 >           }
+>           const conversation = { id: ++conversations, user: String(m.user ?? 'guest') }
 >           const mind = new Mind({
 >             instructions: o.instructions, call: o.call, tools: o.tools, memory: o.memory?.(String(m.user ?? 'guest')), ...o.mind, voice: o.voice, mouth,
->             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e) },
+>             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
 >           })
 >           ws.data.s = {
 >             mind,
