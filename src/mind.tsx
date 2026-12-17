@@ -25,7 +25,7 @@ export type MindOptions = {
   memoryChars?: number
   /** Least time between two calls, ms (default 400). */
   pace?: number
-  /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 90000). */
+  /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
   idle?: number
   /** false: nothing runs by timer; call think() and release() yourself. */
   auto?: boolean
@@ -40,6 +40,7 @@ You act only through tools; call several at once when needed.
 - You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call.
 - Do not speak in the middle of their phrase unless it matters; then use say with over=true.
 - If they talk over your voice and want the turn, call stop.
+- When the person asked you to lead something (a meditation, a breathing practice, a story, an exercise), their silence means they are following you, not that you should wait for them. After each of your lines prepare the next one with after_silence set to the pause the practice needs (a few seconds; longer for a breath or a silence you announced), and keep going line after line until they speak to you or ask you to stop. If they say a few words and trail off, give them a few seconds, then go on with what you lead. Do not ask them to continue and do not fall back to waiting.
 - When there is nothing to do, call wait with the seconds after which you want to look again.
 - remember keeps a fact about the person for later conversations. think keeps one sentence of reasoning for your next call.
 A new line gets its number only after the call that prepared it: to speak at once what is not prepared yet, use say with text.
@@ -119,6 +120,7 @@ export class Mind {
   /** Reads the long-term memory and starts the loop; the first call may greet. */
   async start() {
     this.notes = (await this.o.memory?.read().catch(() => '')) ?? ''
+    this.emit({ type: 'system', text: (this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES })
     this.wake()
   }
 
@@ -154,13 +156,14 @@ export class Mind {
     const version = this.version, at = this.now()
     this.lastCall = at
     this.emit({ type: 'thinking' })
-    const res = await this.llm(this.prompt(), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
+    const scene = this.scene()
+    const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
     if (this.closed) return
     // The person went on while the model was thinking: what it decided to say now is held.
     const fresh = version === this.version
     this.pause = undefined
-    this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0 })
     const calls = res.toolCalls ?? []
+    this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
     for (const c of calls) this.act(c.name, c.args ?? {}, fresh)
     for (const l of this.lines) if (l.state === 'ready') l.seen = version
@@ -200,11 +203,11 @@ export class Mind {
     return L.join(NL)
   }
 
-  prompt() {
+  prompt(scene = this.scene()) {
     return <>
       <system>{(this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES}</system>
       <Tools />
-      <message role='user'>{this.scene()}</message>
+      <message role='user'>{scene}</message>
     </>
   }
 
@@ -347,7 +350,7 @@ export class Mind {
     if (this.again) return this.wake()
     // While her voice plays, the next call comes with the next word or with the end of the line.
     if (this.speaking) return
-    if (this.now() - this.quietSince() > (this.o.idle ?? 90_000)) return
+    if (this.now() - this.quietSince() > (this.o.idle ?? 600_000)) return
     this.wake(this.pause ?? BACKOFF[Math.min(this.rounds++, BACKOFF.length - 1)]!)
   }
 }

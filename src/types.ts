@@ -33,7 +33,8 @@ export type Turn = { who: 'person' | 'agent'; text: string; at: number }
 export type MindEvent =
   | { type: 'heard'; text: string; final: boolean }
   | { type: 'thinking' }
-  | { type: 'call'; ms: number; input: number; output: number }
+  | { type: 'call'; ms: number; input: number; output: number; scene: string; calls: { name: string; args: any }[]; text: string }
+  | { type: 'system'; text: string }
   | { type: 'thought'; text: string }
   | { type: 'prepared' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
   | { type: 'said'; id: number; text: string; cut: boolean }

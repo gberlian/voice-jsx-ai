@@ -5,7 +5,7 @@ const WORKLET = `class Pcm16 extends AudioWorkletProcessor{constructor(){super()
 const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='
 const CSS = `
 :host{display:inline-block;font:15px/1.45 system-ui,sans-serif}
-.box{display:flex;flex-direction:column;align-items:center;gap:12px;width:min(380px,100%)}
+.box{display:flex;flex-direction:column;align-items:center;gap:12px;width:min(720px,94vw)}
 button{width:84px;height:84px;border-radius:50%;border:0;cursor:pointer;position:relative;background:color-mix(in srgb,currentColor 12%,transparent);transition:background .2s}
 button::after{content:'';position:absolute;inset:27px;border-radius:50%;background:currentColor;opacity:.45;transition:all .2s}
 .thinking button::after{animation:pulse 1s infinite}
@@ -15,14 +15,26 @@ button::after{content:'';position:absolute;inset:27px;border-radius:50%;backgrou
 p{margin:0;text-align:center}
 .heard{opacity:.6}
 .error{color:#ef4444}
-ol{list-style:none;margin:0;padding:0;width:100%;display:grid;gap:6px}
-li{padding:8px 10px;border-radius:10px;font-size:13px;background:color-mix(in srgb,currentColor 8%,transparent)}
-li.thought{background:none;opacity:.6;font-style:italic;padding:0 10px}
-li small{float:right;margin-left:8px;opacity:.6}
+.cloud{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:100%}
+.cloud span{padding:8px 14px;border-radius:18px;font-size:13px;max-width:100%;background:color-mix(in srgb,currentColor 10%,transparent)}
+.cloud small{display:block;font-size:11px;opacity:.6}
+.cloud .thought{background:none;border:1px dashed color-mix(in srgb,currentColor 30%,transparent);font-style:italic;opacity:.75}
+.cloud .speaking{outline:2px solid #3b82f6}
+.cloud .said,.cloud .cut{opacity:.55}
+.cloud .dropped{opacity:.35;text-decoration:line-through}
+ol{list-style:none;margin:0;padding:0;width:100%;display:grid;gap:4px}
+li{border-radius:10px;font-size:12px;background:color-mix(in srgb,currentColor 6%,transparent)}
+li div{padding:6px 10px;cursor:pointer}
+li small{float:right;opacity:.6}
+pre{margin:0;padding:8px 10px;white-space:pre-wrap;word-break:break-word;font:11px/1.45 ui-monospace,monospace;max-height:50vh;overflow:auto;border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}
 `
 
-type View = { state: 'off' | 'thinking' | 'listening' | 'speaking'; heard: string; said: string; error: string; thought: string; lines: { id: number; text: string; after?: number }[] }
-const OFF: View = { state: 'off', heard: '', said: '', error: '', thought: '', lines: [] }
+type Item = { kind: 'line' | 'thought'; id: number; text: string; after?: number; state: string }
+type Call = { n: number; at: string; ms: number; input: number; output: number; scene: string; calls: { name: string; args: any }[]; text: string }
+type View = { state: 'off' | 'thinking' | 'listening' | 'speaking'; heard: string; said: string; error: string; items: Item[]; calls: Call[]; system: string; open: number }
+const OFF: View = { state: 'off', heard: '', said: '', error: '', items: [], calls: [], system: '', open: 0 }
+const LABEL: Record<string, string> = { ready: 'prepared', speaking: 'speaking', said: 'said', cut: 'cut off', dropped: 'dropped' }
+const NL = String.fromCharCode(10)
 
 /**
  * <voice-agent src='wss://host/voice' debug lang='ru-RU' user='id'>
@@ -38,6 +50,7 @@ export class VoiceAgent extends HTMLElement {
   private rec?: any
   private player = new Audio()
   private playing = 0
+  private count = 0
 
   connectedCallback() {
     if (this.shadowRoot) return
@@ -60,9 +73,12 @@ export class VoiceAgent extends HTMLElement {
         {v.error ? <p className='error'>{v.error}</p> : null}
         {v.said ? <p className='said'>{v.said}</p> : null}
         {v.heard ? <p className='heard'>{v.heard}</p> : null}
-        {this.hasAttribute('debug') && (v.thought || v.lines.length) ? <ol>
-          {v.thought ? <li className='thought'>{v.thought}</li> : null}
-          {v.lines.map(l => <li><small>{l.after === undefined ? '' : l.after + ' s'}</small>{l.text}</li>)}
+        {this.hasAttribute('debug') && v.items.length ? <div className='cloud'>
+          {v.items.map(i => <span className={i.kind + ' ' + i.state}>{i.text}{i.kind === 'line' ? <small>{LABEL[i.state] + (i.state === 'ready' && i.after !== undefined ? ' · ' + i.after + ' s' : '')}</small> : null}</span>)}
+        </div> : null}
+        {this.hasAttribute('debug') && v.calls.length ? <ol>
+          {v.system ? <li><div onClick={() => this.set({ open: this.v.open === -1 ? 0 : -1 })}><b>rules</b></div>{v.open === -1 ? <pre>{v.system}</pre> : null}</li> : null}
+          {v.calls.map(c => <li><div onClick={() => this.set({ open: this.v.open === c.n ? 0 : c.n })}><small>{c.input + ' → ' + c.output}</small><b>{c.at}</b>{' · ' + (c.ms / 1000).toFixed(1) + ' s · ' + (c.calls.map(x => x.name).join(', ') || 'no action')}</div>{v.open === c.n ? <pre>{c.scene + NL + NL + '→ ' + c.calls.map(x => x.name + ' ' + JSON.stringify(x.args)).join(NL + '→ ') + (c.text ? NL + c.text : '')}</pre> : null}</li>)}
         </ol> : null}
       </div>, this.box)
   }
@@ -89,7 +105,7 @@ export class VoiceAgent extends HTMLElement {
     this.stream?.getTracks().forEach(t => t.stop()); this.stream = undefined
     void this.ctx?.close().catch(() => {}); this.ctx = undefined
     this.player.pause(); this.playing = 0
-    this.set({ ...OFF, error: this.v.error })
+    this.set({ ...OFF, error: this.v.error, items: this.v.items, calls: this.v.calls, system: this.v.system, open: this.v.open })
   }
 
   private user() {
@@ -110,9 +126,14 @@ export class VoiceAgent extends HTMLElement {
       const e = m.e, v = this.v
       this.dispatchEvent(new CustomEvent('voice', { detail: e }))
       if (e.type === 'heard') this.set({ heard: e.text })
-      else if (e.type === 'thought') this.set({ thought: e.text })
-      else if (e.type === 'prepared') this.set({ lines: [...v.lines.filter(l => l.id !== e.id), { id: e.id, text: e.text, after: e.after }] })
-      else if (e.type === 'dropped' || e.type === 'saying') this.set({ lines: v.lines.filter(l => l.id !== e.id) })
+      else if (e.type === 'thought') this.set({ items: [...v.items, { kind: 'thought' as const, id: 0, text: e.text, state: '' }].slice(-60) })
+      else if (e.type === 'prepared') this.set({ items: [...v.items.filter(i => i.kind !== 'line' || i.id !== e.id), { kind: 'line' as const, id: e.id, text: e.text, after: e.after, state: 'ready' }].slice(-60) })
+      else if (e.type === 'saying' || e.type === 'said' || e.type === 'dropped') {
+        const state = e.type === 'saying' ? 'speaking' : e.type === 'dropped' ? 'dropped' : e.cut ? 'cut' : 'said'
+        this.set({ items: v.items.map(i => (i.kind === 'line' && i.id === e.id ? { ...i, state } : i)) })
+      }
+      else if (e.type === 'system') this.set({ system: e.text })
+      else if (e.type === 'call') this.set({ calls: [{ ...e, n: ++this.count, at: new Date().toLocaleTimeString() }, ...v.calls].slice(0, 80) })
       else if (e.type === 'error') this.set({ error: e.text })
     }
   }
