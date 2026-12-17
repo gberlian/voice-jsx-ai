@@ -1,13 +1,14 @@
 // A page with the voice-agent element and the server behind it.
 //   FISH_API_KEY=... ANTHROPIC_API_KEY=... bun examples/server.ts
 // VOICE_EAR=browser: the page recognizes speech itself (Chrome) instead of Fish Audio live recognition.
+// VOICE_LANGUAGE=ru-RU: the language of the conversation, for recognition.
 import { fileMemory } from '../src/index'
 import { fishEar, fishVoice } from '../src/fish'
 import { voiceServer } from '../src/server'
 
 const voice = voiceServer({
   voice: fishVoice(),
-  ear: process.env.VOICE_EAR === 'browser' ? undefined : fishEar({ language: process.env.VOICE_LANGUAGE }),
+  ear: process.env.VOICE_EAR === 'browser' ? undefined : fishEar({ language: process.env.VOICE_LANGUAGE?.split('-')[0] }),
   memory: fileMemory(process.env.VOICE_MEMORY ?? '.voice-memory'),
   instructions: process.env.VOICE_INSTRUCTIONS,
   call: { model: process.env.JSX_AI_MODEL ?? 'claude-haiku-5-5' },
