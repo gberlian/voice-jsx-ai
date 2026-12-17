@@ -89,3 +89,14 @@ test('a tool given to the agent runs when the model calls it, and its result is 
   expect(s.mind.scene()).toContain('−5 °C, снег')
   expect(s.events.some(e => e.type === 'tool' && e.name === 'weather' && !e.failed)).toBe(true)
 })
+
+test('instructions given as a function are read again before every call, and a change is announced', async () => {
+  let who = 'Тебя зовут София.'
+  const s = setup([[], []], { instructions: () => who })
+  s.mind.hear({ type: 'final', text: 'Привет' })
+  await s.mind.think()
+  who = 'Тебя зовут Ольга.'
+  await s.mind.think()
+  const systems = s.events.filter(e => e.type === 'system').map(e => (e as any).text.split('\n')[0])
+  expect(systems).toEqual(['Тебя зовут София.', 'Тебя зовут Ольга.'])
+})

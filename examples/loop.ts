@@ -30,6 +30,7 @@ const mind = new Mind({
     if (e.type === 'call') log('call', e.ms + ' ms · ' + e.input + ' in · ' + e.output + ' out')
     else if (e.type === 'remembered') log(e.type, e.note)
     else if (e.type === 'prepared') log(e.type, e.text + (e.after === undefined ? '' : '  [by itself after ' + e.after + ' s]'))
+    else if (e.type === 'tool') log(e.type, e.name + ' → ' + e.result)
     else if (e.type !== 'thinking' && e.type !== 'heard') log(e.type, e.text)
   },
 })

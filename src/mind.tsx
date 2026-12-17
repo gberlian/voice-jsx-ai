@@ -10,8 +10,8 @@ export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
 export type MindOptions = {
   voice: Voice
   mouth: Mouth
-  /** Who the agent is and what it is for. */
-  instructions?: string
+  /** Who the agent is and what it is for. A function is read again before every model call, so its text can change mid-conversation. */
+  instructions?: string | (() => string)
   /** Your own tools (weather, search, your API). The model calls them like its own; each result is shown to it in the following calls. */
   tools?: Tool[]
   /** Longest a tool may run, ms (default 15000). */
@@ -108,6 +108,7 @@ export class Mind {
   private lastSaid = ''
   private lastCall = -Infinity
   private pause?: number
+  private shown = ''
   private rounds = 0
   private busy = false
   private again = false
@@ -127,7 +128,8 @@ export class Mind {
   /** Reads the long-term memory and starts the loop; the first call may greet. */
   async start() {
     this.notes = (await this.o.memory?.read().catch(() => '')) ?? ''
-    this.emit({ type: 'system', text: this.system() })
+    this.shown = this.system()
+    this.emit({ type: 'system', text: this.shown })
     this.wake()
   }
 
@@ -164,6 +166,9 @@ export class Mind {
     this.lastCall = at
     this.emit({ type: 'thinking' })
     const scene = this.scene()
+    // The instructions changed since the last call: the new text is announced and used from this call on.
+    const system = this.system()
+    if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
     const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
     if (this.closed) return
     // The person went on while the model was thinking: what it decided to say now is held.
@@ -220,7 +225,7 @@ export class Mind {
     </>
   }
 
-  private system() { return (this.o.instructions ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES + (this.o.tools?.length ? NL + TOOL_RULES : '') }
+  private system() { const i = this.o.instructions; return ((typeof i === 'function' ? i() : i) ?? 'You are a warm, attentive companion who helps the person think aloud.') + NL + NL + RULES + (this.o.tools?.length ? NL + TOOL_RULES : '') }
   private heard() { return this.sealed + words(this.open).length }
   private quietSince() { return Math.max(this.heardAt, this.saidAt, this.began) }
   private emit(e: MindEvent) { try { this.o.on?.(e) } catch {} }
