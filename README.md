@@ -79,12 +79,12 @@ The element dispatches every event of the agent as `voice` with the event in `de
 Give the agent tools of your own. The model calls them like its own; a result arrives in its following calls, and it answers from it.
 
 ```ts
-import { weather } from 'voice-jsx-ai/tools'
+import { essentials, weather } from 'voice-jsx-ai/tools'
 
 voiceServer({
   voice: fishVoice(),
   tools: [
-    weather(),                        // Open-Meteo, no key
+    ...essentials(),                  // now, weather, wikipedia, web_search, read_page; no keys
     {
       name: 'orders',
       description: 'Orders of this customer',

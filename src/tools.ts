@@ -26,3 +26,62 @@ export const weather = (): Tool => ({
       + (SKY[c.weather_code] ?? 'code ' + c.weather_code) + ', wind ' + Math.round(c.wind_speed_10m) + ' km/h.', ...days].join('\n')
   },
 })
+
+const text = (html: string) => html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ').trim()
+
+/** The current date and time, in a named time zone or the server's own. */
+export const now = (): Tool => ({
+  name: 'now',
+  description: 'The current date, weekday and time, optionally in an IANA time zone such as Europe/Moscow.',
+  params: { zone: { type: 'string', description: 'IANA time zone; empty for local time' } },
+  run(a) {
+    const zone = String(a.zone ?? '').trim() || undefined
+    try { return new Date().toLocaleString('en-GB', { timeZone: zone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + (zone ? ' (' + zone + ')' : '') }
+    catch { return 'Unknown time zone ' + zone }
+  },
+})
+
+/** Short Wikipedia extracts for a query, in a chosen language (no key). */
+export const wikipedia = (lang = 'ru'): Tool => ({
+  name: 'wikipedia',
+  description: 'Encyclopedic facts about people, places, things and events, from Wikipedia.',
+  params: { query: { type: 'string', description: 'What to look up', required: true } },
+  async run(a, signal) {
+    const r = await fetch('https://' + lang + '.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=2&prop=extracts&exintro=1&explaintext=1&exchars=700&format=json&gsrsearch=' + encodeURIComponent(String(a.query ?? '').slice(0, 120)), { headers: { 'User-Agent': 'voice-jsx-ai' }, signal })
+    const pages = Object.values((await r.json() as any)?.query?.pages ?? {}) as any[]
+    return pages.map(p => p.title + ': ' + p.extract).join('\n\n').slice(0, 1600) || 'Nothing found.'
+  },
+})
+
+/** Web search results (title, address, snippet) from Brave Search (no key). */
+export const webSearch = (): Tool => ({
+  name: 'web_search',
+  description: 'Search the web for fresh or exact facts: opening hours, prices, addresses, schedules, news. Returns titles, addresses and snippets.',
+  params: { query: { type: 'string', description: 'Search query', required: true } },
+  async run(a, signal) {
+    const r = await fetch('https://search.brave.com/search?q=' + encodeURIComponent(String(a.query ?? '')), { headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131 Safari/537.36' }, signal })
+    const html = await r.text(), out: string[] = []
+    for (const block of html.split('data-type="web"').slice(1)) {
+      const title = block.match(/class="title[^"]*" title="([^"]*)"/)?.[1], cite = block.match(/<cite[^>]*>([\s\S]*?)<\/cite>/)?.[1], snip = block.match(/class="content [^"]*">([\s\S]*?)<\/div>/)?.[1]
+      if (!title) continue
+      out.push(text(title) + ' — ' + text(cite ?? '').replace(/ › /g, '/').replace(/\s+/g, '') + '\n' + text(snip ?? '')); if (out.length >= 5) break
+    }
+    return out.join('\n\n') || 'Nothing found.'
+  },
+})
+
+/** The readable text of a web page, to answer from a page a search found. */
+export const readPage = (): Tool => ({
+  name: 'read_page',
+  description: 'Read the text of a web page by its address, e.g. one found by web_search.',
+  params: { url: { type: 'string', description: 'Full http(s) address', required: true } },
+  async run(a, signal) {
+    const url = String(a.url ?? '')
+    if (!/^https?:\/\//.test(url)) return 'Not a web address.'
+    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal })
+    return text(await r.text()).slice(0, 4000)
+  },
+})
+
+/** The essential tools every voice agent gets: time, weather, Wikipedia, web search and page reading. */
+export const essentials = (o: { lang?: string } = {}): Tool[] => [now(), weather(), wikipedia(o.lang ?? 'ru'), webSearch(), readPage()]
