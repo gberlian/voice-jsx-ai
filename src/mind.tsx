@@ -30,6 +30,8 @@ export type MindOptions = {
   memoryChars?: number
   /** Least time between two calls, ms (default 400); a function is read before every call. */
   pace?: number | (() => number)
+  /** Words the person says over her voice that make it fade out and give them the turn (default 3; a finished phrase of 2 does too). */
+  bargeWords?: number
   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
   gather?: number | (() => number)
   /** New words a draft needs before it calls the model (default 3); a finished phrase calls at once. */
@@ -165,6 +167,8 @@ export class Mind {
     // A final with the words of its draft is not new sound: the silence keeps counting.
     if (!same) { this.version++; this.heardAt = t }
     this.rounds = 0
+    // Talked over: a phrase of bargeWords words (or a finished one of two) takes the turn, and her voice fades out.
+    if (this.speaking && !same && words(text).length >= (e.type === 'final' ? 2 : (this.o.bargeWords ?? 3))) this.o.mouth.stop()
     this.emit({ type: 'heard', text, final: e.type === 'final' })
     this.arm(); this.listen(e.type === 'final')
   }

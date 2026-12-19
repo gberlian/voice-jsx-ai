@@ -52,6 +52,10 @@ export class VoiceAgent extends HTMLElement {
   private playing = 0
   private count = 0
   private mic?: Promise<MediaStream>
+  private out?: AudioContext
+  private gain?: GainNode
+  private duck?: ReturnType<typeof setTimeout>
+  private fader?: ReturnType<typeof setInterval>
 
   connectedCallback() {
     if (this.shadowRoot) return
@@ -90,6 +94,7 @@ export class VoiceAgent extends HTMLElement {
     // Playback is unlocked by the click that starts the conversation.
     this.player.src = SILENCE
     this.player.play().catch(() => {})
+    this.output()
     this.askMic()
     const src = this.getAttribute('src') || new URL('voice', import.meta.url).href
     const ws = this.ws = new WebSocket(src.replace(/^http/, 'ws'))
@@ -127,7 +132,7 @@ export class VoiceAgent extends HTMLElement {
     else if (m.t === 'mind') {
       const e = m.e, v = this.v
       this.dispatchEvent(new CustomEvent('voice', { detail: e }))
-      if (e.type === 'heard') this.set({ heard: e.text })
+      if (e.type === 'heard') { this.set({ heard: e.text }); if (this.playing) this.lower() }
       else if (e.type === 'thought') this.set({ items: [...v.items, { kind: 'thought' as const, id: 0, text: e.text, state: '' }].slice(-60) })
       else if (e.type === 'prepared') this.set({ items: [...v.items.filter(i => i.kind !== 'line' || i.id !== e.id), { kind: 'line' as const, id: e.id, text: e.text, after: e.after, state: 'ready' }].slice(-60) })
       else if (e.type === 'saying' || e.type === 'said' || e.type === 'dropped') {
@@ -145,6 +150,7 @@ export class VoiceAgent extends HTMLElement {
   private play(m: { id: number; text: string; mime: string; audio: string }) {
     const p = this.player
     this.playing = m.id
+    clearTimeout(this.duck); this.level(1, 0); void this.out?.resume().catch(() => {})
     this.set({ state: 'speaking', said: m.text, heard: '' })
     const end = this.ended = (done: boolean) => {
       if (this.playing !== m.id) return
@@ -156,7 +162,39 @@ export class VoiceAgent extends HTMLElement {
     p.src = 'data:' + m.mime + ';base64,' + m.audio
     p.play().catch(() => end(false))
   }
-  private quiet() { this.player.pause(); this.ended?.(false) }
+  // Stopped while speaking: the voice fades out over 0.7 s instead of breaking off.
+  private quiet() {
+    const id = this.playing
+    if (!id) return
+    clearTimeout(this.duck); this.level(0, 700)
+    setTimeout(() => { if (this.playing === id) { this.player.pause(); this.ended?.(false) } }, 700)
+  }
+  // A line the person talks over goes quieter at once and comes back if they stop within a moment.
+  private lower() {
+    const id = this.playing
+    this.level(0.3, 250); clearTimeout(this.duck)
+    this.duck = setTimeout(() => { if (this.playing === id) this.level(1, 400) }, 1200)
+  }
+  // iOS ignores the volume of an audio element, so there the voice goes through a gain node made inside the starting tap.
+  private output() {
+    const p = this.player
+    p.volume = 0.5; const settable = p.volume === 0.5; p.volume = 1
+    if (settable || this.out) { void this.out?.resume().catch(() => {}); return }
+    try {
+      const AC = window.AudioContext || (window as any).webkitAudioContext
+      const out = new AC(), g = out.createGain()
+      out.createMediaElementSource(p).connect(g); g.connect(out.destination)
+      this.out = out; this.gain = g; void out.resume().catch(() => {})
+    } catch {}
+  }
+  private level(v: number, ms: number) {
+    const g = this.gain, out = this.out
+    if (g && out) { const t = out.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(v, t + ms / 1000 + 0.001); return }
+    clearInterval(this.fader)
+    const p = this.player, from = p.volume, t0 = Date.now()
+    if (!ms) { p.volume = v; return }
+    this.fader = setInterval(() => { const k = Math.min(1, (Date.now() - t0) / ms); p.volume = from + (v - from) * k; if (k === 1) clearInterval(this.fader) }, 30)
+  }
 
   // Mobile browsers give the microphone and sound only inside the tap that starts the conversation, so both are asked for here, before the server answers.
   private askMic() {
