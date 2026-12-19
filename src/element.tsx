@@ -40,6 +40,7 @@ const NL = String.fromCharCode(10)
  * <voice-agent src='wss://host/voice' debug lang='ru-RU' user='id'>
  * One button: the conversation starts and stops. debug shows the lines the agent has prepared and its last thought.
  * Every event of the agent is dispatched as a voice event with the event in detail.
+ * write(text) sends a written phrase (a conversation starts without the microphone when none runs); talk() turns speech on.
  */
 export class VoiceAgent extends HTMLElement {
   private box = document.createElement('div')
@@ -56,6 +57,9 @@ export class VoiceAgent extends HTMLElement {
   private gain?: GainNode
   private duck?: ReturnType<typeof setTimeout>
   private fader?: ReturnType<typeof setInterval>
+  private typed: string[] = []
+  private textOnly = false
+  private ears?: string
 
   connectedCallback() {
     if (this.shadowRoot) return
@@ -74,7 +78,7 @@ export class VoiceAgent extends HTMLElement {
     const v = this.v
     render(
       <div className={'box ' + v.state}>
-        <button aria-label={v.state === 'off' ? 'Start talking' : 'Stop'} onClick={() => (this.v.state === 'off' ? this.start() : this.stop())} />
+        <button aria-label={v.state === 'off' ? 'Start talking' : 'Stop'} onClick={() => (this.v.state === 'off' || this.textOnly ? this.talk() : this.stop())} />
         {v.error ? <p className='error'>{v.error}</p> : null}
         {v.said ? <p className='said'>{v.said}</p> : null}
         {v.heard ? <p className='heard'>{v.heard}</p> : null}
@@ -95,7 +99,7 @@ export class VoiceAgent extends HTMLElement {
     this.player.src = SILENCE
     this.player.play().catch(() => {})
     this.output()
-    this.askMic()
+    if (!this.textOnly) this.askMic()
     const src = this.getAttribute('src') || new URL('voice', import.meta.url).href
     const ws = this.ws = new WebSocket(src.replace(/^http/, 'ws'))
     ws.binaryType = 'arraybuffer'
@@ -104,9 +108,27 @@ export class VoiceAgent extends HTMLElement {
     ws.onclose = () => { if (this.ws === ws) this.fail(this.v.error || 'The connection was lost') }
   }
 
+  /** A written phrase goes into the conversation as heard words; with none running, one starts without the microphone. */
+  write(text: string) {
+    const t = text.trim()
+    if (!t) return
+    if (this.ears && this.ws?.readyState === 1) return this.send({ t: 'final', text: t })
+    this.typed.push(t)
+    if (!this.ws) { this.textOnly = true; this.start() }
+  }
+
+  /** Speech from now on: starts the conversation, or turns the microphone on in a written one. */
+  talk() {
+    if (!this.ws) return this.start()
+    if (!this.textOnly) return
+    this.textOnly = false; this.askMic()
+    if (this.ears) void (this.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
+  }
+
   stop() {
     const ws = this.ws, rec = this.rec
     this.ws = this.rec = undefined
+    this.textOnly = false; this.ears = undefined; this.typed = []
     try { ws?.close() } catch {}
     try { rec?.stop() } catch {}
     this.release()
@@ -126,7 +148,12 @@ export class VoiceAgent extends HTMLElement {
   }
 
   private got(m: any) {
-    if (m.t === 'ready') void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
+    if (m.t === 'ready') {
+      this.ears = m.ears
+      for (const text of this.typed.splice(0)) this.send({ t: 'final', text })
+      if (this.textOnly) this.set({ state: 'listening' })
+      else void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
+    }
     else if (m.t === 'say') this.play(m)
     else if (m.t === 'stop') this.quiet()
     else if (m.t === 'mind') {
