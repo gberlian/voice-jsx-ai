@@ -116,3 +116,19 @@ test('a heard word waits for more words for gather ms before the call, and backo
   expect(calls).toBe(1)
   mind.close()
 })
+
+test('talked over by three words her voice fades out and the person gets the turn, a short remark does not stop her', async () => {
+  let stops = 0, finish: (r: 'done' | 'cut') => void = () => {}
+  const { mind } = setup([[{ name: 'say', args: { text: 'Давай я расскажу подробнее, как это устроено.' } }]], {
+    mouth: { play: () => new Promise(r => { finish = r }), stop() { stops++; finish('cut') } },
+  })
+  mind.hear({ type: 'final', text: 'Расскажи, как это работает' })
+  await mind.think(); await settle()
+  expect(mind.speaking?.text).toContain('расскажу')
+  mind.hear({ type: 'draft', text: 'угу' })
+  expect(stops).toBe(0)
+  mind.hear({ type: 'draft', text: 'подожди, я не про это' })
+  expect(stops).toBe(1)
+  await settle()
+  expect(mind.turns.at(-1)?.text ?? '').toContain('cut off')
+})
