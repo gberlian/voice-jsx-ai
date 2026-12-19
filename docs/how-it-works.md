@@ -13,7 +13,7 @@
 
 ## What the host configures
 
-> voice-jsx-ai/src/mind.tsx · L10-L37
+> voice-jsx-ai/src/mind.tsx · L10-L41
 >
 > ```typescript
 > export type MindOptions = {
@@ -37,8 +37,12 @@
 >   shortTurns?: number
 >   /** Size the long-term memory is condensed to, in characters (default 3000). */
 >   memoryChars?: number
->   /** Least time between two calls, ms (default 400). */
->   pace?: number
+>   /** Least time between two calls, ms (default 400); a function is read before every call. */
+>   pace?: number | (() => number)
+>   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
+>   gather?: number | (() => number)
+>   /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
+>   backoff?: number[] | (() => number[])
 >   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
 >   idle?: number
 >   /** false: nothing runs by timer; call think() and release() yourself. */
@@ -48,7 +52,7 @@
 
 ## The rules the model gets
 
-> voice-jsx-ai/src/mind.tsx · L42-L53
+> voice-jsx-ai/src/mind.tsx · L46-L57
 >
 > ```typescript
 > const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
@@ -67,7 +71,7 @@
 
 Added when the host gives tools:
 
-> voice-jsx-ai/src/mind.tsx · L41
+> voice-jsx-ai/src/mind.tsx · L45
 >
 > ```typescript
 > const TOOL_RULES = `Some of your tools bring information from outside. Their result is not part of the call that asked for it: it appears under “Results of your tools” in a following call. While one runs you may say one short line that you are checking. Answer from the result once it is there, and never guess what it will be. Do not ask again for what is running or has come.`
@@ -75,7 +79,7 @@ Added when the host gives tools:
 
 ## The tools it acts with
 
-> voice-jsx-ai/src/mind.tsx · L55-L80
+> voice-jsx-ai/src/mind.tsx · L59-L84
 >
 > ```typescript
 > const Tools = () => <>
@@ -108,7 +112,7 @@ Added when the host gives tools:
 
 ## Hearing
 
-> voice-jsx-ai/src/mind.tsx · L144-L161
+> voice-jsx-ai/src/mind.tsx · L150-L170
 >
 > ```typescript
 >   hear(e: EarEvent) {
@@ -127,13 +131,16 @@ Added when the host gives tools:
 >     if (!same) { this.version++; this.heardAt = t }
 >     this.rounds = 0
 >     this.emit({ type: 'heard', text, final: e.type === 'final' })
->     this.arm(); this.wake()
+>     this.arm(); this.listen()
 >   }
+>
+>   /** A new word: the call waits gather ms for more words, or comes at once. */
+>   private listen() { if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0)) }
 > ```
 
 ## One call
 
-> voice-jsx-ai/src/mind.tsx · L164-L184
+> voice-jsx-ai/src/mind.tsx · L173-L193
 >
 > ```typescript
 >   async think() {
@@ -161,7 +168,7 @@ Added when the host gives tools:
 
 ## The moment as the model sees it
 
-> voice-jsx-ai/src/mind.tsx · L195-L226
+> voice-jsx-ai/src/mind.tsx · L204-L235
 >
 > ```typescript
 >   scene() {
@@ -200,7 +207,7 @@ Added when the host gives tools:
 
 ## Carrying out its tool calls
 
-> voice-jsx-ai/src/mind.tsx · L246-L262
+> voice-jsx-ai/src/mind.tsx · L255-L271
 >
 > ```typescript
 >   private act(name: string, a: Record<string, any>, fresh: boolean) {
@@ -224,7 +231,7 @@ Added when the host gives tools:
 
 ## Preparing and speaking a line
 
-> voice-jsx-ai/src/mind.tsx · L279-L318
+> voice-jsx-ai/src/mind.tsx · L288-L327
 >
 > ```typescript
 >   private prepare(text: string, after?: number) {
@@ -271,7 +278,7 @@ Added when the host gives tools:
 
 ## A line that speaks by itself
 
-> voice-jsx-ai/src/mind.tsx · L187-L192
+> voice-jsx-ai/src/mind.tsx · L196-L201
 >
 > ```typescript
 >   release() {
@@ -282,7 +289,7 @@ Added when the host gives tools:
 >   }
 > ```
 
-> voice-jsx-ai/src/mind.tsx · L320-L331
+> voice-jsx-ai/src/mind.tsx · L329-L340
 >
 > ```typescript
 >   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
@@ -313,7 +320,7 @@ Added when the host gives tools:
 > }
 > ```
 
-> voice-jsx-ai/src/mind.tsx · L264-L277
+> voice-jsx-ai/src/mind.tsx · L273-L286
 >
 > ```typescript
 >   // A tool of the host: its result is not part of this call; the scene of the following calls shows it.
@@ -365,7 +372,7 @@ The included weather tool:
 | Long-term | one Markdown file per person, written by `remember`, condensed over 3000 characters | below, `src/memory.ts` |
 | Short-term | the newest turns word for word, older ones folded into a summary | below |
 
-> voice-jsx-ai/src/mind.tsx · L333-L355
+> voice-jsx-ai/src/mind.tsx · L342-L364
 >
 > ```typescript
 >   private async remember(note: string) {
@@ -395,7 +402,7 @@ The included weather tool:
 
 ## When the next call comes
 
-> voice-jsx-ai/src/mind.tsx · L367-L387
+> voice-jsx-ai/src/mind.tsx · L376-L397
 >
 > ```typescript
 >   /** Asks for a call: at once after a word, later in silence. */
@@ -403,7 +410,7 @@ The included weather tool:
 >     if (this.closed || this.o.auto === false) return
 >     if (this.busy) { if (!delay) this.again = true; return }
 >     clearTimeout(this.timer)
->     const at = Math.max(this.now() + delay, this.lastCall + (this.o.pace ?? 400))
+>     const at = Math.max(this.now() + delay, this.lastCall + read(this.o.pace, 400))
 >     this.timer = setTimeout(() => void this.round(), Math.max(0, at - this.now()))
 >   }
 >
@@ -413,11 +420,12 @@ The included weather tool:
 >     try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
 >     this.busy = false
 >     if (this.closed) return
->     if (this.again) return this.wake()
+>     if (this.again) return this.wake(read(this.o.gather, 0))
 >     // While her voice plays, the next call comes with the next word or with the end of the line.
 >     if (this.speaking) return
 >     if (this.now() - this.quietSince() > (this.o.idle ?? 600_000)) return
->     this.wake(this.pause ?? BACKOFF[Math.min(this.rounds++, BACKOFF.length - 1)]!)
+>     const silence = read(this.o.backoff, BACKOFF)
+>     this.wake(this.pause ?? silence[Math.min(this.rounds++, silence.length - 1)] ?? 800)
 >   }
 > ```
 
