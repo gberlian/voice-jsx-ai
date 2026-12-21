@@ -119,7 +119,11 @@ test('a heard word waits for more words for gather ms before the call, and backo
 
 test('talked over by three words her voice fades out and the person gets the turn, a short remark does not stop her', async () => {
   let stops = 0, finish: (r: 'done' | 'cut') => void = () => {}
-  const { mind } = setup([[{ name: 'say', args: { text: 'Давай я расскажу подробнее, как это устроено.' } }]], {
+  const { mind } = setup([
+    [{ name: 'say', args: { text: 'Давай я расскажу подробнее, как это устроено.' } }],
+    [{ name: 'say', args: { text: 'Слушаю тебя.' } }],
+  ], {
+    oneSayPerInput: true,
     mouth: { play: () => new Promise(r => { finish = r }), stop() { stops++; finish('cut') } },
   })
   mind.hear({ type: 'final', text: 'Расскажи, как это работает' })
@@ -131,4 +135,66 @@ test('talked over by three words her voice fades out and the person gets the tur
   expect(stops).toBe(1)
   await settle()
   expect(mind.turns.at(-1)?.text ?? '').toContain('cut off')
+  await mind.think(); await settle()
+  expect(mind.speaking?.text).toBe('Слушаю тебя.')
+  mind.close()
+})
+
+test('an optional speech guard blocks a second say after tool, played(done) and silence', async () => {
+  const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout
+  for (const guarded of [true, false]) {
+    let now = 1000, nextId = 0
+    const timers = new Map<number, { at: number; fire: () => void }>()
+    const drain = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+    const advance = async (ms: number) => {
+      const until = now + ms
+      await drain()
+      while (true) {
+        const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0]
+        if (!next || next[1].at > until) break
+        const [id, timer] = next
+        timers.delete(id); now = timer.at; timer.fire(); await drain()
+      }
+      now = until
+    }
+    let toolDone!: (text: string) => void, playedDone!: (end: 'done' | 'cut') => void
+    const spoken: string[] = []
+    const say = (text: string) => ({ name: 'say', args: { text, over: true } })
+    const wait = (seconds: number) => ({ name: 'wait', args: { seconds } })
+    const s = setup([
+      [wait(1)],
+      [say('Первый ответ'), { name: 'path_point' }],
+      [wait(10)], [wait(20)], [say('Лишняя реплика')], [say('Новый ответ')],
+    ], {
+      auto: true, oneSayPerInput: guarded, pace: 0, backoff: [], now: () => now,
+      tools: [{ name: 'path_point', description: 'Route point', run: () => new Promise<string>(resolve => { toolDone = resolve }) }],
+      mouth: { play: line => { spoken.push(line.text); return new Promise(resolve => { playedDone = resolve }) }, stop() { playedDone('cut') } },
+    })
+    try {
+      globalThis.setTimeout = ((fire: () => void, ms: number) => {
+        timers.set(++nextId, { at: now + ms, fire }); return nextId
+      }) as unknown as typeof setTimeout
+      globalThis.clearTimeout = ((id: number) => { timers.delete(id) }) as unknown as typeof clearTimeout
+      s.mind.hear({ type: 'final', text: 'Покажи маршрут' })
+      await advance(999)
+      expect(spoken).toEqual([])
+      await advance(1)
+      expect(spoken).toEqual(['Первый ответ'])
+      toolDone('Точка найдена'); await advance(0)
+      expect(s.events.some(e => e.type === 'call' && e.scene.includes('Точка найдена') && e.calls[0]?.args.seconds === 10)).toBe(true)
+      playedDone('done'); await advance(0)
+      expect(s.events.some(e => e.type === 'said' && !e.cut)).toBe(true)
+      expect(s.events.some(e => e.type === 'call' && e.calls[0]?.args.seconds === 20)).toBe(true)
+      await advance(60_000)
+      expect(s.events.some(e => e.type === 'call' && e.calls[0]?.args.text === 'Лишняя реплика')).toBe(true)
+      expect(spoken).toEqual(guarded ? ['Первый ответ'] : ['Первый ответ', 'Лишняя реплика'])
+      if (guarded) expect(s.made).not.toContain('Лишняя реплика')
+      s.mind.hear({ type: 'final', text: 'Теперь покажи остановки' })
+      await advance(0)
+      expect(spoken.at(-1)).toBe('Новый ответ')
+    } finally {
+      s.mind.close()
+      globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear
+    }
+  }
 })

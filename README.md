@@ -58,6 +58,8 @@ Bun.serve({
 })
 ```
 
+For turn-by-turn assistants, set `mind: { oneSayPerInput: true }` in `voiceServer` (or `oneSayPerInput: true` in `new Mind`). The model gets one `say` at startup and one per accepted input. Tool results, playback completion, and `wait` do not grant another `say`. The existing input threshold and `after_silence` playback are unchanged. Off by default.
+
 ## Page
 
 ```html

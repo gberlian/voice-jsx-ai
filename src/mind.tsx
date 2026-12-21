@@ -36,6 +36,8 @@ export type MindOptions = {
   gather?: number | (() => number)
   /** New words a draft needs before it calls the model (default 3); a finished phrase calls at once. */
   minWords?: number
+  /** Allow only one model say per accepted input (or at startup). Scheduled prepared lines still play. Default false. */
+  oneSayPerInput?: boolean
   /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
   backoff?: number[] | (() => number[])
   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
@@ -110,6 +112,8 @@ export class Mind {
   private queue: Line[] = []
   private results: { name: string; args: string; at: number; text?: string }[] = []
   private version = 0
+  private inputVersion = 0
+  private answeredInput = -1
   private sealed = 0
   private ids = 0
   private began: number
@@ -177,12 +181,13 @@ export class Mind {
   private listen(final = false) {
     // Noise and single words do not call the model: it waits for a finished phrase or minWords new words.
     if (!final && this.sealed + words(this.open).length - this.calledWords < (this.o.minWords ?? 3)) return
+    this.inputVersion = this.version
     if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0))
   }
 
   /** One call of the model over the present moment. */
   async think() {
-    const version = this.version, at = this.now()
+    const version = this.version, input = this.inputVersion, at = this.now()
     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
     const scene = this.scene()
@@ -197,7 +202,7 @@ export class Mind {
     const calls = res.toolCalls ?? []
     this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
-    for (const c of calls) this.act(c.name, c.args ?? {}, fresh)
+    for (const c of calls) this.act(c.name, c.args ?? {}, fresh, input)
     for (const l of this.lines) if (l.state === 'ready') l.seen = version
     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
     this.arm()
@@ -263,17 +268,18 @@ export class Mind {
     return w.length > 0 && w.filter(x => mine.has(x)).length / w.length >= 0.7
   }
 
-  private act(name: string, a: Record<string, any>, fresh: boolean) {
+  private act(name: string, a: Record<string, any>, fresh: boolean, input: number) {
     const ready = () => this.lines.find(l => l.id === Number(a.line) && l.state === 'ready')
     const own = this.o.tools?.find(t => t.name === name)
     if (own) void this.use(own, a)
     else if (name === 'think') this.note(String(a.thought ?? ''))
     else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
     else if (name === 'say') {
+      if (this.o.oneSayPerInput && input <= this.answeredInput) return
       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
       if (!l) return
       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
-      this.say(l)
+      this.say(l, input)
     }
     else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
@@ -315,7 +321,10 @@ export class Mind {
     return line
   }
 
-  private say(l: Line) { l.state = 'queued'; this.queue.push(l); void this.pump() }
+  private say(l: Line, input = this.inputVersion) {
+    this.answeredInput = Math.max(this.answeredInput, input)
+    l.state = 'queued'; this.queue.push(l); void this.pump()
+  }
 
   private async pump() {
     if (this.speaking || this.closed) return

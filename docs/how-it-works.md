@@ -39,15 +39,15 @@
 >   memoryChars?: number
 >   /** Least time between two calls, ms (default 400); a function is read before every call. */
 >   pace?: number | (() => number)
+>   /** Words the person says over her voice that make it fade out and give them the turn (default 3; a finished phrase of 2 does too). */
+>   bargeWords?: number
 >   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
 >   gather?: number | (() => number)
+>   /** New words a draft needs before it calls the model (default 3); a finished phrase calls at once. */
+>   minWords?: number
+>   /** Allow only one model say per accepted input (or at startup). Scheduled prepared lines still play. Default false. */
+>   oneSayPerInput?: boolean
 >   /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
->   backoff?: number[] | (() => number[])
->   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
->   idle?: number
->   /** false: nothing runs by timer; call think() and release() yourself. */
->   auto?: boolean
-> }
 > ```
 
 ## The rules the model gets
@@ -55,18 +55,18 @@
 > voice-jsx-ai/src/mind.tsx · L46-L57
 >
 > ```typescript
+>   auto?: boolean
+> }
+>
+> const NL = `
+> `
+> const TOOL_RULES = `Some of your tools bring information from outside. Their result is not part of the call that asked for it: it appears under “Results of your tools” in a following call. While one runs you may say one short line that you are checking. Answer from the result once it is there, and never guess what it will be. Do not ask again for what is running or has come.`
 > const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
 >
 > You act only through tools; call several at once when needed.
 > - While the person is talking, prepare the line you would say if they stopped here. Its voice is made at once, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
 > - You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call.
 > - Do not speak in the middle of their phrase unless it matters; then use say with over=true.
-> - If they talk over your voice and want the turn, call stop.
-> - When the person asked you to lead something (a meditation, a breathing practice, a story, an exercise), their silence means they are following you, not that you should wait for them. After each of your lines prepare the next one with after_silence set to the pause the practice needs (a few seconds; longer for a breath or a silence you announced), and keep going line after line until they speak to you or ask you to stop. If they say a few words and trail off, give them a few seconds, then go on with what you lead. Do not ask them to continue and do not fall back to waiting.
-> - When there is nothing to do, call wait with the seconds after which you want to look again.
-> - remember keeps a fact about the person for later conversations. think keeps one sentence of reasoning for your next call.
-> A new line gets its number only after the call that prepared it: to speak at once what is not prepared yet, use say with text.
-> Lines are heard, not read: plain spoken words, no lists or markup, one to three sentences, in the language the person speaks. Never prepare what you have already said or prepared.`
 > ```
 
 Added when the host gives tools:
@@ -74,7 +74,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L45
 >
 > ```typescript
-> const TOOL_RULES = `Some of your tools bring information from outside. Their result is not part of the call that asked for it: it appears under “Results of your tools” in a following call. While one runs you may say one short line that you are checking. Answer from the result once it is there, and never guess what it will be. Do not ask again for what is running or has come.`
+>   /** false: nothing runs by timer; call think() and release() yourself. */
 > ```
 
 ## The tools it acts with
@@ -82,6 +82,12 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L59-L84
 >
 > ```typescript
+> - When the person asked you to lead something (a meditation, a breathing practice, a story, an exercise), their silence means they are following you, not that you should wait for them. After each of your lines prepare the next one with after_silence set to the pause the practice needs (a few seconds; longer for a breath or a silence you announced), and keep going line after line until they speak to you or ask you to stop. If they say a few words and trail off, give them a few seconds, then go on with what you lead. Do not ask them to continue and do not fall back to waiting.
+> - When there is nothing to do, call wait with the seconds after which you want to look again.
+> - remember keeps a fact about the person for later conversations. think keeps one sentence of reasoning for your next call.
+> A new line gets its number only after the call that prepared it: to speak at once what is not prepared yet, use say with text.
+> Lines are heard, not read: plain spoken words, no lists or markup, one to three sentences, in the language the person speaks. Never prepare what you have already said or prepared.`
+>
 > const Tools = () => <>
 >   <tool name='prepare' description='Write a line you may say soon. Its voice is made at once.'>
 >     <param name='text' type='string' required>The line, as it will be spoken</param>
@@ -102,12 +108,6 @@ Added when the host gives tools:
 >     <param name='note' type='string' required>The fact, one sentence</param>
 >   </tool>
 >   <tool name='think' description='Keep one short sentence of your reasoning; you will see it on the next calls.'>
->     <param name='thought' type='string' required>The thought</param>
->   </tool>
->   <tool name='wait' description='Look again after this many seconds if nothing new is heard.'>
->     <param name='seconds' type='number' required>Seconds</param>
->   </tool>
-> </>
 > ```
 
 ## Hearing
@@ -115,6 +115,15 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L150-L170
 >
 > ```typescript
+>
+>   close() {
+>     this.closed = true
+>     clearTimeout(this.timer); clearTimeout(this.fuse)
+>     for (const l of this.lines) l.cancel()
+>     if (this.speaking) this.o.mouth.stop()
+>   }
+>
+>   /** What recognition hears. */
 >   hear(e: EarEvent) {
 >     const t = this.now()
 >     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
@@ -127,15 +136,6 @@ Added when the host gives tools:
 >       this.open = ''; this.sealed += words(text).length
 >       this.turns.push({ who: 'person', text, at: t }); this.fold()
 >     }
->     // A final with the words of its draft is not new sound: the silence keeps counting.
->     if (!same) { this.version++; this.heardAt = t }
->     this.rounds = 0
->     this.emit({ type: 'heard', text, final: e.type === 'final' })
->     this.arm(); this.listen()
->   }
->
->   /** A new word: the call waits gather ms for more words, or comes at once. */
->   private listen() { if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0)) }
 > ```
 
 ## One call
@@ -143,27 +143,27 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L173-L193
 >
 > ```typescript
+>     this.rounds = 0
+>     // Talked over: a phrase of bargeWords words (or a finished one of two) takes the turn, and her voice fades out.
+>     if (this.speaking && !same && words(text).length >= (e.type === 'final' ? 2 : (this.o.bargeWords ?? 3))) this.o.mouth.stop()
+>     this.emit({ type: 'heard', text, final: e.type === 'final' })
+>     this.arm(); this.listen(e.type === 'final')
+>   }
+>
+>   /** A new word: the call waits gather ms for more words, or comes at once. */
+>   private listen(final = false) {
+>     // Noise and single words do not call the model: it waits for a finished phrase or minWords new words.
+>     if (!final && this.sealed + words(this.open).length - this.calledWords < (this.o.minWords ?? 3)) return
+>     this.inputVersion = this.version
+>     if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0))
+>   }
+>
+>   /** One call of the model over the present moment. */
 >   async think() {
->     const version = this.version, at = this.now()
->     this.lastCall = at
+>     const version = this.version, input = this.inputVersion, at = this.now()
+>     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
 >     this.emit({ type: 'thinking' })
 >     const scene = this.scene()
->     // The instructions changed since the last call: the new text is announced and used from this call on.
->     const system = this.system()
->     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
->     const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
->     if (this.closed) return
->     // The person went on while the model was thinking: what it decided to say now is held.
->     const fresh = version === this.version
->     this.pause = undefined
->     const calls = res.toolCalls ?? []
->     this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
->     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
->     for (const c of calls) this.act(c.name, c.args ?? {}, fresh)
->     for (const l of this.lines) if (l.state === 'ready') l.seen = version
->     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
->     this.arm()
->   }
 > ```
 
 ## The moment as the model sees it
@@ -171,6 +171,22 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L204-L235
 >
 > ```typescript
+>     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
+>     for (const c of calls) this.act(c.name, c.args ?? {}, fresh, input)
+>     for (const l of this.lines) if (l.state === 'ready') l.seen = version
+>     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
+>     this.arm()
+>   }
+>
+>   /** Speaks the prepared line whose silence has come. */
+>   release() {
+>     const l = this.due()
+>     if (!l || this.now() - this.quietSince() < l.after! * 1000) return false
+>     this.say(l)
+>     return true
+>   }
+>
+>   /** The moment as the model sees it. */
 >   scene() {
 >     const now = this.now(), L: string[] = []
 >     L.push('Long-term memory (earlier conversations):', this.notes || '(nothing yet)', '')
@@ -187,22 +203,6 @@ Added when the host gives tools:
 >     L.push('', 'Your prepared lines:')
 >     const kept = this.lines.filter(l => l.state === 'ready' || l.state === 'queued')
 >     if (!kept.length) L.push('(none)')
->     for (const l of kept) L.push('#' + l.id + ' “' + l.text + '” · ' + (l.state === 'queued' ? 'about to be spoken'
->       : 'prepared ' + secs(now - l.at) + ' ago · ' + (this.heard() - l.mark) + ' words heard since · '
->         + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')))
->     if (this.results.length) L.push('', 'Results of your tools:', ...this.results.map(r => '- ' + r.name + ' ' + r.args + ' · ' + (r.text === undefined ? 'still running' : 'came ' + secs(now - r.at) + ' ago: ' + r.text)))
->     if (this.thoughts.length) L.push('', 'Your recent thoughts:', ...this.thoughts.map(t => '- ' + t))
->     return L.join(NL)
->   }
->
->   prompt(scene = this.scene()) {
->     return <>
->       <system>{this.system()}</system>
->       <Tools />
->       {(this.o.tools ?? []).map(t => <tool name={t.name} description={t.description}>{Object.entries(t.params ?? {}).map(([k, p]) => <param name={k} type={p.type} {...(p.required ? { required: true } : {})}>{p.description}</param>)}</tool>)}
->       <message role='user'>{scene}</message>
->     </>
->   }
 > ```
 
 ## Carrying out its tool calls
@@ -210,23 +210,23 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L255-L271
 >
 > ```typescript
->   private act(name: string, a: Record<string, any>, fresh: boolean) {
->     const ready = () => this.lines.find(l => l.id === Number(a.line) && l.state === 'ready')
->     const own = this.o.tools?.find(t => t.name === name)
->     if (own) void this.use(own, a)
->     else if (name === 'think') this.note(String(a.thought ?? ''))
->     else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
->     else if (name === 'say') {
->       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
->       if (!l) return
->       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
->       this.say(l)
->     }
->     else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
->     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
->     else if (name === 'remember') void this.remember(String(a.note ?? ''))
->     else if (name === 'wait') this.pause = Math.min(60, Math.max(0.3, Number(a.seconds) || 1)) * 1000
+>   private quietSince() { return Math.max(this.heardAt, this.saidAt, this.began) }
+>   private emit(e: MindEvent) { try { this.o.on?.(e) } catch {} }
+>   private note(text: string) {
+>     if (!text.trim()) return
+>     this.thoughts.push(text.trim()); if (this.thoughts.length > 5) this.thoughts.shift()
+>     this.emit({ type: 'thought', text: text.trim() })
 >   }
+>
+>   // Her own voice coming back through the microphone is not the person.
+>   private echo(text: string) {
+>     const own = this.speaking?.text ?? (this.now() - this.saidAt < 2500 ? this.lastSaid : '')
+>     if (!own) return false
+>     const mine = new Set(words(own)), w = words(text)
+>     return w.length > 0 && w.filter(x => mine.has(x)).length / w.length >= 0.7
+>   }
+>
+>   private act(name: string, a: Record<string, any>, fresh: boolean, input: number) {
 > ```
 
 ## Preparing and speaking a line
@@ -234,6 +234,23 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L288-L327
 >
 > ```typescript
+>   }
+>
+>   // A tool of the host: its result is not part of this call; the scene of the following calls shows it.
+>   private async use(tool: Tool, a: Record<string, any>) {
+>     const args = JSON.stringify(a), at = this.now()
+>     if (this.results.some(r => r.name === tool.name && r.args === args && at - r.at < 60_000)) return
+>     const r: { name: string; args: string; at: number; text?: string } = { name: tool.name, args, at }
+>     this.results.push(r); if (this.results.length > 6) this.results.shift()
+>     let failed = false
+>     try { r.text = String((await tool.run(a, AbortSignal.timeout(this.o.toolTimeout ?? 15_000))) ?? '').trim().slice(0, 1500) || '(empty)' }
+>     catch (e) { failed = true; r.text = 'failed: ' + String((e as Error)?.message ?? e) }
+>     if (this.closed) return
+>     r.at = this.now()
+>     this.emit({ type: 'tool', name: tool.name, args: a, result: r.text, ms: r.at - at, failed })
+>     this.rounds = 0; this.wake()
+>   }
+>
 >   private prepare(text: string, after?: number) {
 >     text = text.trim()
 >     if (!text) return
@@ -253,8 +270,28 @@ Added when the host gives tools:
 >     return line
 >   }
 >
->   private say(l: Line) { l.state = 'queued'; this.queue.push(l); void this.pump() }
+>   private say(l: Line, input = this.inputVersion) {
+>     this.answeredInput = Math.max(this.answeredInput, input)
+>     l.state = 'queued'; this.queue.push(l); void this.pump()
+>   }
+> ```
+
+## A line that speaks by itself
+
+> voice-jsx-ai/src/mind.tsx · L196-L201
 >
+> ```typescript
+>     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
+>     const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
+>     if (this.closed) return
+>     // The person went on while the model was thinking: what it decided to say now is held.
+>     const fresh = version === this.version
+>     this.pause = undefined
+> ```
+
+> voice-jsx-ai/src/mind.tsx · L329-L340
+>
+> ```typescript
 >   private async pump() {
 >     if (this.speaking || this.closed) return
 >     const line = this.queue.shift()
@@ -267,43 +304,6 @@ Added when the host gives tools:
 >     this.speaking = undefined; line.state = 'spoken'; this.saidAt = this.now(); this.rounds = 0
 >     if (end !== 'failed') {
 >       this.lastSaid = line.text
->       this.turns.push({ who: 'agent', text: line.text + (end === 'cut' ? ' … (cut off)' : ''), at: this.saidAt })
->       this.emit({ type: 'said', id: line.id, text: line.text, cut: end === 'cut' })
->       this.fold()
->     }
->     if (this.queue.length) void this.pump()
->     else { this.arm(); this.wake() }
->   }
-> ```
-
-## A line that speaks by itself
-
-> voice-jsx-ai/src/mind.tsx · L196-L201
->
-> ```typescript
->   release() {
->     const l = this.due()
->     if (!l || this.now() - this.quietSince() < l.after! * 1000) return false
->     this.say(l)
->     return true
->   }
-> ```
-
-> voice-jsx-ai/src/mind.tsx · L329-L340
->
-> ```typescript
->   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
->   private due() {
->     if (this.speaking || this.queue.length) return
->     return this.lines.filter(l => l.state === 'ready' && l.after !== undefined && l.seen === this.version).sort((a, b) => a.after! - b.after!)[0]
->   }
->   private arm() {
->     clearTimeout(this.fuse)
->     if (this.closed || this.o.auto === false) return
->     const l = this.due()
->     if (!l) return
->     this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(0, this.quietSince() + l.after! * 1000 - this.now()) + 5)
->   }
 > ```
 
 ## Tools of the host
@@ -323,20 +323,20 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L273-L286
 >
 > ```typescript
->   // A tool of the host: its result is not part of this call; the scene of the following calls shows it.
->   private async use(tool: Tool, a: Record<string, any>) {
->     const args = JSON.stringify(a), at = this.now()
->     if (this.results.some(r => r.name === tool.name && r.args === args && at - r.at < 60_000)) return
->     const r: { name: string; args: string; at: number; text?: string } = { name: tool.name, args, at }
->     this.results.push(r); if (this.results.length > 6) this.results.shift()
->     let failed = false
->     try { r.text = String((await tool.run(a, AbortSignal.timeout(this.o.toolTimeout ?? 15_000))) ?? '').trim().slice(0, 1500) || '(empty)' }
->     catch (e) { failed = true; r.text = 'failed: ' + String((e as Error)?.message ?? e) }
->     if (this.closed) return
->     r.at = this.now()
->     this.emit({ type: 'tool', name: tool.name, args: a, result: r.text, ms: r.at - at, failed })
->     this.rounds = 0; this.wake()
->   }
+>     const own = this.o.tools?.find(t => t.name === name)
+>     if (own) void this.use(own, a)
+>     else if (name === 'think') this.note(String(a.thought ?? ''))
+>     else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
+>     else if (name === 'say') {
+>       if (this.o.oneSayPerInput && input <= this.answeredInput) return
+>       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
+>       if (!l) return
+>       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
+>       this.say(l, input)
+>     }
+>     else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
+>     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
+>     else if (name === 'remember') void this.remember(String(a.note ?? ''))
 > ```
 
 The included weather tool:
@@ -375,20 +375,36 @@ The included weather tool:
 > voice-jsx-ai/src/mind.tsx · L342-L364
 >
 > ```typescript
+>       this.emit({ type: 'said', id: line.id, text: line.text, cut: end === 'cut' })
+>       this.fold()
+>     }
+>     if (this.queue.length) void this.pump()
+>     else { this.arm(); this.wake() }
+>   }
+>
+>   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
+>   private due() {
+>     if (this.speaking || this.queue.length) return
+>     return this.lines.filter(l => l.state === 'ready' && l.after !== undefined && l.seen === this.version).sort((a, b) => a.after! - b.after!)[0]
+>   }
+>   private arm() {
+>     clearTimeout(this.fuse)
+>     if (this.closed || this.o.auto === false) return
+>     const l = this.due()
+>     if (!l) return
+>     this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(0, this.quietSince() + l.after! * 1000 - this.now()) + 5)
+>   }
+>
 >   private async remember(note: string) {
 >     note = note.trim()
 >     if (!note) return
->     this.notes = (this.notes ? this.notes + NL : '') + '- ' + note
->     this.emit({ type: 'remembered', note })
->     const limit = this.o.memoryChars ?? 3000
->     if (this.notes.length > limit) this.notes = await this.condense(this.notes, limit, 'what is known about the person')
->     await this.o.memory?.write(this.notes).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
->   }
+> ```
+
+## When the next call comes
+
+> voice-jsx-ai/src/mind.tsx · L376-L397
 >
->   // Short-term memory: the newest turns stay word for word, older ones become a summary.
->   private fold() {
->     const short = this.o.shortTurns ?? 16
->     if (this.turns.length <= short) return
+> ```typescript
 >     const old = this.turns.splice(0, this.turns.length - Math.ceil(short / 2))
 >     this.earlier += old.map(t => (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text).join(NL) + NL
 >     if (this.earlier.length <= 1600 || this.folding) return
@@ -398,35 +414,19 @@ The included weather tool:
 >       .then(s => { this.earlier = s + NL + this.earlier.slice(text.length) })
 >       .finally(() => { this.folding = false })
 >   }
-> ```
-
-## When the next call comes
-
-> voice-jsx-ai/src/mind.tsx · L376-L397
 >
-> ```typescript
+>   private async condense(text: string, chars: number, what: string) {
+>     try {
+>       const r = await this.llm(<>
+>         <system>{'Rewrite ' + what + ' in at most ' + chars + ' characters. Keep every fact, name, number, wish and promise; drop repetition. Answer with the rewritten text only.'}</system>
+>         <message role='user'>{text}</message>
+>       </>, { maxTokens: 700, timeoutMs: 20_000, ...this.o.call })
+>       return r.text?.trim() || text.slice(-chars)
+>     } catch { return text.slice(-chars) }
+>   }
+>
 >   /** Asks for a call: at once after a word, later in silence. */
 >   wake(delay = 0) {
->     if (this.closed || this.o.auto === false) return
->     if (this.busy) { if (!delay) this.again = true; return }
->     clearTimeout(this.timer)
->     const at = Math.max(this.now() + delay, this.lastCall + read(this.o.pace, 400))
->     this.timer = setTimeout(() => void this.round(), Math.max(0, at - this.now()))
->   }
->
->   private async round() {
->     if (this.busy || this.closed) return
->     this.busy = true; this.again = false
->     try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
->     this.busy = false
->     if (this.closed) return
->     if (this.again) return this.wake(read(this.o.gather, 0))
->     // While her voice plays, the next call comes with the next word or with the end of the line.
->     if (this.speaking) return
->     if (this.now() - this.quietSince() > (this.o.idle ?? 600_000)) return
->     const silence = read(this.o.backoff, BACKOFF)
->     this.wake(this.pause ?? silence[Math.min(this.rounds++, silence.length - 1)] ?? 800)
->   }
 > ```
 
 ## Server and socket
