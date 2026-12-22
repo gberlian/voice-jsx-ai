@@ -100,7 +100,10 @@ voiceServer({
 ## Providers
 
 ```ts
-interface Voice { speak(text: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; mime: string }> }
+interface Voice {
+  speak(text: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; mime: string }>
+  stream?(text: string, signal?: AbortSignal): Promise<{ mime: string; chunks: AsyncIterable<Uint8Array> }>  // optional: playback starts on the first chunk
+}
 interface Ear { open(o: { rate: number; on(e: EarEvent): void }): { audio(pcm: Uint8Array): void; close(): void } }
 interface Memory { read(): Promise<string>; write(text: string): Promise<void> }
 ```
