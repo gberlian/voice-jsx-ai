@@ -146,3 +146,12 @@ bun examples/server.ts                    # the page with the element
 ```
 
 The model comes from jsx-ai configuration (`JSX_AI_MODEL`, and `ANTHROPIC_API_KEY` or `JSX_AI_ANTHROPIC_AUTH=claude-code`).
+
+## History, recall, checkpoint
+
+```ts
+const store = sqliteStore('people.db')
+voiceServer({ voice, store })   // stores turns, gives the agent recall and checkpoint
+store.restore('anna')           // undo a bad rewrite
+store.forget('anna')            // delete everything about a person
+```

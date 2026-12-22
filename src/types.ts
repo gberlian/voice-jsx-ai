@@ -49,3 +49,11 @@ export type Tool = {
   params?: Record<string, { type: 'string' | 'number' | 'boolean'; description: string; required?: boolean }>
   run(args: Record<string, any>, signal: AbortSignal): Promise<string> | string
 }
+
+export type Recall = { query?: string; from?: number; to?: number; who?: 'person' | 'agent'; limit?: number }
+/** The messages of one person: every finished turn is added, and the agent searches them. A cut-off line is stored as cut. */
+export interface HistoryView {
+  add(m: { who: 'person' | 'agent'; text: string; cut?: boolean; at: number }): Promise<void>
+  /** Dated excerpts with the messages around each hit, newest first. */
+  search(q: Recall): Promise<string[]>
+}

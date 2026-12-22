@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import type { CallOptions } from 'jsx-ai'
+import { sqliteStore } from './store'
 import { Mind, type MindOptions } from './mind'
 import type { Ear, EarSession, Memory, MindEvent, Mouth, Tool, Voice } from './types'
 
@@ -8,6 +9,8 @@ export type VoiceServerOptions = {
   /** Live recognition of the microphone audio. Without it the page recognizes speech itself and sends text. */
   ear?: Ear
   memory?: (user: string) => Memory
+  /** History and working memory in SQLite: stores every turn, gives the agent recall and checkpoint. The person comes from the session. */
+  store?: ReturnType<typeof sqliteStore>
   /** Who the agent is; a function is read before every model call. */
   instructions?: string | (() => string)
   /** Every event of every conversation, with the conversation's number and user. */
@@ -55,7 +58,7 @@ export function voiceServer(o: VoiceServerOptions) {
           }
           const conversation = { id: ++conversations, user: String(m.user ?? 'guest') }
           const mind = new Mind({
-            instructions: o.instructions, call: o.call, tools: o.tools, memory: o.memory?.(String(m.user ?? 'guest')), ...o.mind, voice: o.voice, mouth,
+            instructions: o.instructions, call: o.call, tools: o.tools, memory: o.store ? o.store.memory(conversation.user) : o.memory?.(conversation.user), ...(o.store ? { history: o.store.history(conversation.user, conversation.id + '-' + Date.now()), checkpoint: true } : {}), ...o.mind, voice: o.voice, mouth,
             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
           })
           ws.data.s = {

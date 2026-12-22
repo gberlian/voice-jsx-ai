@@ -1,7 +1,8 @@
 // @jsxImportSource jsx-ai
 import { callLLM } from 'jsx-ai'
 import type { CallOptions } from 'jsx-ai'
-import type { EarEvent, Line, Memory, MindEvent, Mouth, Turn, Voice } from './types'
+import { recallTool } from './store'
+import type { HistoryView, EarEvent, Line, Memory, MindEvent, Mouth, Turn, Voice } from './types'
 
 type Reply = { text: string; toolCalls: readonly { name: string; args: any }[]; usage?: { inputTokens: number; outputTokens: number } }
 import type { Tool } from './types'
@@ -18,6 +19,10 @@ export type MindOptions = {
   toolTimeout?: number
   /** Long-term memory of this person. */
   memory?: Memory
+  /** Every finished turn is stored here and the agent gets a recall tool over it. */
+  history?: HistoryView
+  /** The agent rewrites its whole memory with checkpoint; it replaces remember and automatic condensing. */
+  checkpoint?: boolean
   /** jsx-ai call options: model, timeouts. */
   call?: CallOptions
   /** The model call; tests pass a scripted one. */
@@ -62,7 +67,7 @@ You act only through tools; call several at once when needed.
 A new line gets its number only after the call that prepared it: to speak at once what is not prepared yet, use say with text.
 Lines are heard, not read: plain spoken words, no lists or markup, one to three sentences, in the language the person speaks. Never prepare what you have already said or prepared.`
 
-const Tools = () => <>
+const Tools = ({ cp }: { cp?: boolean }) => <>
   <tool name='prepare' description='Write a line you may say soon. Its voice is made at once.'>
     <param name='text' type='string' required>The line, as it will be spoken</param>
     <param name='after_silence' type='number'>Seconds of silence after which the line speaks by itself. Leave out to decide later with say.</param>
@@ -78,9 +83,11 @@ const Tools = () => <>
   <tool name='stop' description='Stop your own voice at once.'>
     <param name='why' type='string'>Why</param>
   </tool>
-  <tool name='remember' description='Keep a fact about the person for future conversations.'>
+  {cp ? <tool name='checkpoint' description='Rewrite your whole memory about the person: facts, wishes, agreements, how to talk with them, where the conversation stopped. Correct or drop what is outdated. Keep it short.'>
+    <param name='text' type='string' required>The whole new memory</param>
+  </tool> : <tool name='remember' description='Keep a fact about the person for future conversations.'>
     <param name='note' type='string' required>The fact, one sentence</param>
-  </tool>
+  </tool>}
   <tool name='think' description='Keep one short sentence of your reasoning; you will see it on the next calls.'>
     <param name='thought' type='string' required>The thought</param>
   </tool>
@@ -138,6 +145,7 @@ export class Mind {
     this.now = o.now ?? Date.now
     this.llm = o.llm ?? callLLM
     this.began = this.now()
+    if (o.history) this.o = { ...o, tools: [...(o.tools ?? []), recallTool(o.history)] }
   }
 
   /** Reads the long-term memory and starts the loop; the first call may greet. */
@@ -166,7 +174,7 @@ export class Mind {
     if (e.type === 'draft') { if (same) return; this.open = text }
     else {
       this.open = ''; this.sealed += words(text).length
-      this.turns.push({ who: 'person', text, at: t }); this.fold()
+      this.turns.push({ who: 'person', text, at: t }); this.log('person', text, false, t); this.fold()
     }
     // A final with the words of its draft is not new sound: the silence keeps counting.
     if (!same) { this.version++; this.heardAt = t }
@@ -244,7 +252,7 @@ export class Mind {
   prompt(scene = this.scene()) {
     return <>
       <system>{this.system()}</system>
-      <Tools />
+      <Tools cp={this.o.checkpoint} />
       {(this.o.tools ?? []).map(t => <tool name={t.name} description={t.description}>{Object.entries(t.params ?? {}).map(([k, p]) => <param name={k} type={p.type} {...(p.required ? { required: true } : {})}>{p.description}</param>)}</tool>)}
       <message role='user'>{scene}</message>
     </>
@@ -283,7 +291,8 @@ export class Mind {
     }
     else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
-    else if (name === 'remember') void this.remember(String(a.note ?? ''))
+    else if (name === 'checkpoint' && this.o.checkpoint) void this.checkpoint(String(a.text ?? ''))
+    else if (name === 'remember' && !this.o.checkpoint) void this.remember(String(a.note ?? ''))
     else if (name === 'wait') this.pause = Math.min(60, Math.max(0.3, Number(a.seconds) || 1)) * 1000
   }
 
@@ -339,6 +348,7 @@ export class Mind {
     if (end !== 'failed') {
       this.lastSaid = line.text
       this.turns.push({ who: 'agent', text: line.text + (end === 'cut' ? ' … (cut off)' : ''), at: this.saidAt })
+      this.log('agent', line.text, end === 'cut', this.saidAt)
       this.emit({ type: 'said', id: line.id, text: line.text, cut: end === 'cut' })
       this.fold()
     }
@@ -357,6 +367,24 @@ export class Mind {
     const l = this.due()
     if (!l) return
     this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(0, this.quietSince() + l.after! * 1000 - this.now()) + 5)
+  }
+
+  private log(who: 'person' | 'agent', text: string, cut: boolean, at: number) {
+    void Promise.resolve().then(() => this.o.history?.add({ who, text, cut, at })).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
+  }
+
+  private async checkpoint(text: string) {
+    text = text.trim()
+    const limit = this.o.memoryChars ?? 3000
+    const r: { name: string; args: string; at: number; text?: string } = { name: 'checkpoint', args: '', at: this.now() }
+    this.results.push(r); if (this.results.length > 6) this.results.shift()
+    if (!text || text.length > limit) r.text = text ? 'refused: ' + text.length + ' characters, at most ' + limit + '; write it shorter' : 'refused: empty'
+    else {
+      this.notes = text
+      try { await this.o.memory?.write(text); r.text = 'saved'; this.emit({ type: 'remembered', note: text }) }
+      catch (e) { r.text = 'failed: ' + String((e as Error)?.message ?? e) }
+    }
+    r.at = this.now(); this.rounds = 0; this.wake()
   }
 
   private async remember(note: string) {
