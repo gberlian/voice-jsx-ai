@@ -1,7 +1,14 @@
 export type Audio = { bytes: Uint8Array; mime: string }
 
 /** Text to speech. Fish Audio is one implementation; anything that returns audio for a text fits. */
-export interface Voice { speak(text: string, signal?: AbortSignal): Promise<Audio> }
+/** Audio that arrives in pieces; the first piece can be played while the rest is still being made. */
+export type AudioStream = { mime: string; chunks: AsyncIterable<Uint8Array> }
+
+/** Text to speech. speak is required; stream is optional and lets the page start playing on the first chunk. */
+export interface Voice {
+  speak(text: string, signal?: AbortSignal): Promise<Audio>
+  stream?(text: string, signal?: AbortSignal): Promise<AudioStream>
+}
 
 export type EarEvent = { type: 'speech' } | { type: 'draft' | 'final'; text: string } | { type: 'closed'; reason: string }
 export interface EarSession { audio(pcm: Uint8Array): void; close(): void }
@@ -22,11 +29,18 @@ export type Line = {
   after?: number
   state: 'ready' | 'queued' | 'speaking' | 'spoken' | 'dropped'
   audio: Promise<Audio>
+  /** The same audio as it arrives, when the voice and the mouth both stream. */
+  stream?: { mime: Promise<string>; chunks(): AsyncIterable<Uint8Array> }
   cancel(): void
 }
 
 /** Where a line is played. Resolves when it was played to the end (done) or stopped (cut). */
-export interface Mouth { play(line: Line, audio: Audio): Promise<'done' | 'cut'>; stop(): void }
+export interface Mouth {
+  play(line: Line, audio: Audio): Promise<'done' | 'cut'>
+  /** Optional: plays the line from its first chunk on. */
+  playStream?(line: Line, stream: NonNullable<Line['stream']>): Promise<'done' | 'cut'>
+  stop(): void
+}
 
 export type Turn = { who: 'person' | 'agent'; text: string; at: number }
 

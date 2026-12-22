@@ -16,6 +16,7 @@
 > voice-jsx-ai/src/mind.tsx · L10-L41
 >
 > ```typescript
+> export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
 >
 > export type MindOptions = {
 >   voice: Voice
@@ -47,7 +48,6 @@
 >   /** Words the person says over her voice that make it fade out and give them the turn (default 3; a finished phrase of 2 does too). */
 >   bargeWords?: number
 >   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
->   gather?: number | (() => number)
 > ```
 
 ## The rules the model gets
@@ -55,6 +55,7 @@
 > voice-jsx-ai/src/mind.tsx · L46-L57
 >
 > ```typescript
+>   oneSayPerInput?: boolean
 >   /** The waits between calls in silence, one after another, ms (default 800, 1500, 3000, 6000, 12000, 30000); the model's wait replaces one. */
 >   backoff?: number[] | (() => number[])
 >   /** With nothing heard or said for this long the loop sleeps until the next word, ms (default 600000). */
@@ -66,7 +67,6 @@
 > const NL = `
 > `
 > const TOOL_RULES = `Some of your tools bring information from outside. Their result is not part of the call that asked for it: it appears under “Results of your tools” in a following call. While one runs you may say one short line that you are checking. Answer from the result once it is there, and never guess what it will be. Do not ask again for what is running or has come.`
-> const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
 > ```
 
 Added when the host gives tools:
@@ -74,7 +74,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L45
 >
 > ```typescript
->   oneSayPerInput?: boolean
+>   /** Allow only one model say per accepted input (or at startup). Scheduled prepared lines still play. Default false. */
 > ```
 
 ## The tools it acts with
@@ -82,6 +82,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L59-L84
 >
 > ```typescript
+>
 > You act only through tools; call several at once when needed.
 > - While the person is talking, prepare the line you would say if they stopped here. Its voice is made at once, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
 > - You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call.
@@ -107,7 +108,6 @@ Added when the host gives tools:
 >     <param name='line' type='number' required>Its number</param>
 >   </tool>
 >   <tool name='stop' description='Stop your own voice at once.'>
->     <param name='why' type='string'>Why</param>
 > ```
 
 ## Hearing
@@ -115,6 +115,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L150-L170
 >
 > ```typescript
+>   }
 >
 >   /** Reads the long-term memory and starts the loop; the first call may greet. */
 >   async start() {
@@ -135,7 +136,6 @@ Added when the host gives tools:
 >   hear(e: EarEvent) {
 >     const t = this.now()
 >     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
->     if (e.type === 'speech') { this.heardAt = t; return this.arm() }
 > ```
 
 ## One call
@@ -143,6 +143,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L173-L193
 >
 > ```typescript
+>     if (!text || this.echo(text)) return
 >     const same = words(text).join(' ') === words(this.open).join(' ')
 >     if (e.type === 'draft') { if (same) return; this.open = text }
 >     else {
@@ -163,7 +164,6 @@ Added when the host gives tools:
 >     // Noise and single words do not call the model: it waits for a finished phrase or minWords new words.
 >     if (!final && this.sealed + words(this.open).length - this.calledWords < (this.o.minWords ?? 3)) return
 >     this.inputVersion = this.version
->     if (this.busy) this.again = true; else this.wake(read(this.o.gather, 0))
 > ```
 
 ## The moment as the model sees it
@@ -171,6 +171,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L204-L235
 >
 > ```typescript
+>     const system = this.system()
 >     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
 >     const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
 >     if (this.closed) return
@@ -202,7 +203,6 @@ Added when the host gives tools:
 >     L.push('Conversation:')
 >     if (!this.turns.length) L.push('(nothing has been said yet)')
 >     for (const t of this.turns) L.push('[' + clock(t.at - this.began) + '] ' + (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text)
->     L.push('', 'Now ' + clock(now - this.began) + '.')
 > ```
 
 ## Carrying out its tool calls
@@ -210,6 +210,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L255-L271
 >
 > ```typescript
+>       <system>{this.system()}</system>
 >       <Tools cp={this.o.checkpoint} />
 >       {(this.o.tools ?? []).map(t => <tool name={t.name} description={t.description}>{Object.entries(t.params ?? {}).map(([k, p]) => <param name={k} type={p.type} {...(p.required ? { required: true } : {})}>{p.description}</param>)}</tool>)}
 >       <message role='user'>{scene}</message>
@@ -226,7 +227,6 @@ Added when the host gives tools:
 >     this.emit({ type: 'thought', text: text.trim() })
 >   }
 >
->   // Her own voice coming back through the microphone is not the person.
 > ```
 
 ## Preparing and speaking a line
@@ -234,6 +234,7 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L288-L327
 >
 > ```typescript
+>       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
 >       if (!l) return
 >       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
 >       this.say(l, input)
@@ -260,6 +261,11 @@ Added when the host gives tools:
 >     this.rounds = 0; this.wake()
 >   }
 >
+>   private voiced(text: string, signal: AbortSignal): Pick<Line, 'audio' | 'stream'> {
+>     if (this.o.voice.stream && this.o.mouth.playStream) { const t = tee(this.o.voice.stream(text, signal)); return { audio: t.audio, stream: t } }
+>     return { audio: this.o.voice.speak(text, signal) }
+>   }
+>
 >   private prepare(text: string, after?: number) {
 >     text = text.trim()
 >     if (!text) return
@@ -268,12 +274,6 @@ Added when the host gives tools:
 >     if (same) { if (after !== undefined && Number.isFinite(after)) same.after = Math.max(0, after); return same }
 >     if (key === words(this.lastSaid).join(' ')) return
 >     const stop = new AbortController()
->     const line: Line = {
->       id: ++this.ids, text, at: this.now(), mark: this.heard(), seen: -1, state: 'ready',
->       after: after !== undefined && Number.isFinite(after) ? Math.max(0, after) : undefined,
->       audio: this.o.voice.speak(text, stop.signal), cancel: () => stop.abort(),
->     }
->     line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
 > ```
 
 ## A line that speaks by itself
@@ -281,29 +281,29 @@ Added when the host gives tools:
 > voice-jsx-ai/src/mind.tsx · L196-L201
 >
 > ```typescript
+>
 >   /** One call of the model over the present moment. */
 >   async think() {
 >     const version = this.version, input = this.inputVersion, at = this.now()
 >     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
 >     this.emit({ type: 'thinking' })
->     const scene = this.scene()
 > ```
 
 > voice-jsx-ai/src/mind.tsx · L329-L340
 >
 > ```typescript
+>       id: ++this.ids, text, at: this.now(), mark: this.heard(), seen: -1, state: 'ready',
+>       after: after !== undefined && Number.isFinite(after) ? Math.max(0, after) : undefined,
+>       ...this.voiced(text, stop.signal), cancel: () => stop.abort(),
+>     }
+>     line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
+>     this.lines.push(line)
 >     this.emit({ type: 'prepared', id: line.id, text, after: line.after })
 >     return line
 >   }
 >
 >   private say(l: Line, input = this.inputVersion) {
 >     this.answeredInput = Math.max(this.answeredInput, input)
->     l.state = 'queued'; this.queue.push(l); void this.pump()
->   }
->
->   private async pump() {
->     if (this.speaking || this.closed) return
->     const line = this.queue.shift()
 > ```
 
 ## Tools of the host
@@ -311,18 +311,19 @@ Added when the host gives tools:
 > voice-jsx-ai/src/types.ts · L45-L51
 >
 > ```typescript
-> /** A tool of your own for the agent: what it is for, what it takes, and the function that runs it and returns text. */
-> export type Tool = {
->   name: string
->   description: string
->   params?: Record<string, { type: 'string' | 'number' | 'boolean'; description: string; required?: boolean }>
->   run(args: Record<string, any>, signal: AbortSignal): Promise<string> | string
-> }
+> export type Turn = { who: 'person' | 'agent'; text: string; at: number }
+>
+> export type MindEvent =
+>   | { type: 'heard'; text: string; final: boolean }
+>   | { type: 'thinking' }
+>   | { type: 'call'; ms: number; input: number; output: number; scene: string; calls: { name: string; args: any }[]; text: string }
+>   | { type: 'system'; text: string }
 > ```
 
 > voice-jsx-ai/src/mind.tsx · L273-L286
 >
 > ```typescript
+>   private echo(text: string) {
 >     const own = this.speaking?.text ?? (this.now() - this.saidAt < 2500 ? this.lastSaid : '')
 >     if (!own) return false
 >     const mine = new Set(words(own)), w = words(text)
@@ -336,7 +337,6 @@ Added when the host gives tools:
 >     else if (name === 'think') this.note(String(a.thought ?? ''))
 >     else if (name === 'prepare') this.prepare(String(a.text ?? ''), a.after_silence == null ? undefined : Number(a.after_silence))
 >     else if (name === 'say') {
->       if (this.o.oneSayPerInput && input <= this.answeredInput) return
 > ```
 
 The included weather tool:
@@ -375,10 +375,16 @@ The included weather tool:
 > voice-jsx-ai/src/mind.tsx · L342-L364
 >
 > ```typescript
+>   }
+>
+>   private async pump() {
+>     if (this.speaking || this.closed) return
+>     const line = this.queue.shift()
+>     if (!line) return
 >     line.state = 'speaking'; this.speaking = line; clearTimeout(this.fuse)
 >     this.emit({ type: 'saying', id: line.id, text: line.text })
 >     let end: 'done' | 'cut' | 'failed' = 'failed'
->     try { end = await this.o.mouth.play(line, await line.audio) }
+>     try { end = line.stream && this.o.mouth.playStream ? await this.o.mouth.playStream(line, line.stream) : await this.o.mouth.play(line, await line.audio) }
 >     catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
 >     this.speaking = undefined; line.state = 'spoken'; this.saidAt = this.now(); this.rounds = 0
 >     if (end !== 'failed') {
@@ -392,12 +398,6 @@ The included weather tool:
 >     else { this.arm(); this.wake() }
 >   }
 >
->   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
->   private due() {
->     if (this.speaking || this.queue.length) return
->     return this.lines.filter(l => l.state === 'ready' && l.after !== undefined && l.seen === this.version).sort((a, b) => a.after! - b.after!)[0]
->   }
->   private arm() {
 > ```
 
 ## When the next call comes
@@ -405,6 +405,12 @@ The included weather tool:
 > voice-jsx-ai/src/mind.tsx · L376-L397
 >
 > ```typescript
+>   }
+>
+>   private log(who: 'person' | 'agent', text: string, cut: boolean, at: number) {
+>     void Promise.resolve().then(() => this.o.history?.add({ who, text, cut, at })).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
+>   }
+>
 >   private async checkpoint(text: string) {
 >     text = text.trim()
 >     const limit = this.o.memoryChars ?? 3000
@@ -421,12 +427,6 @@ The included weather tool:
 >
 >   private async remember(note: string) {
 >     note = note.trim()
->     if (!note) return
->     this.notes = (this.notes ? this.notes + NL : '') + '- ' + note
->     this.emit({ type: 'remembered', note })
->     const limit = this.o.memoryChars ?? 3000
->     if (this.notes.length > limit) this.notes = await this.condense(this.notes, limit, 'what is known about the person')
->     await this.o.memory?.write(this.notes).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
 > ```
 
 ## Server and socket
@@ -438,11 +438,15 @@ The included weather tool:
 > voice-jsx-ai/src/server.ts · L29-L81
 >
 > ```typescript
+> let script: Promise<string> | undefined
+> /** The voice-agent element as one browser script. */
+> export const elementScript = () => script ??= Bun.build({ entrypoints: [join(import.meta.dir, 'element.tsx')], target: 'browser', minify: true })
 >   .then(out => out.outputs[0]!.text())
 >
 > /** A Bun websocket handler for conversations, and the request handler for the socket and the element script. */
 > export function voiceServer(o: VoiceServerOptions) {
 >   let conversations = 0
+>   const sessions = new Map<string, Session>()
 >   return {
 >     /** Answers .../voice (the socket) and .../voice-agent.js; null for any other request. */
 >     async handle(req: Request, server: { upgrade(req: Request, o?: any): boolean }): Promise<Response | 'upgraded' | null> {
@@ -459,38 +463,34 @@ The included weather tool:
 >         let m: any
 >         try { m = JSON.parse(raw) } catch { return }
 >         if (m.t === 'hello' && !s) {
->           const send = (x: object) => { try { ws.send(JSON.stringify(x)) } catch {} }
->           let playing: { id: number; end(r: 'done' | 'cut'): void } | undefined
+>           const user = String(m.user ?? 'guest')
+>           const old = typeof m.resume === 'string' ? sessions.get(m.resume) : undefined
+>           // A conversation is resumed only by the person it belongs to.
+>           if (old && old.user === user) {
+>             clearTimeout(old.timer); old.timer = undefined
+>             const prev = old.ws; old.ws = ws; ws.data.s = old
+>             if (prev && prev !== ws) { prev.data.s = undefined; try { prev.close() } catch {} }
+>             ws.send(JSON.stringify({ t: 'ready', ears: o.ear ? 'audio' : 'text', session: m.resume, resumed: true }))
+>             return
+>           }
+>           const id = crypto.randomUUID()
+>           const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
+>           let playing: { id: number; end(r: 'done' | 'cut'): void; cut: boolean } | undefined
 >           const mouth: Mouth = {
 >             play: (line, audio) => new Promise(end => {
->               playing = { id: line.id, end }
+>               playing = { id: line.id, end, cut: false }
 >               send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
 >             }),
->             stop() { if (playing) send({ t: 'stop', id: playing.id }) },
->           }
->           const conversation = { id: ++conversations, user: String(m.user ?? 'guest') }
->           const mind = new Mind({
->             instructions: o.instructions, call: o.call, tools: o.tools, memory: o.store ? o.store.memory(conversation.user) : o.memory?.(conversation.user), ...(o.store ? { history: o.store.history(conversation.user, conversation.id + '-' + Date.now()), checkpoint: true } : {}), ...o.mind, voice: o.voice, mouth,
->             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
->           })
->           ws.data.s = {
->             mind,
->             played(id, end) { if (playing?.id === id) { const p = playing; playing = undefined; p.end(end) } },
->             end() { const p = playing; playing = undefined; p?.end('cut') },
->           } satisfies Session
->           send({ t: 'ready', ears: o.ear ? 'audio' : 'text' })
->           void mind.start()
->         }
->         else if (!s) return
->         else if (m.t === 'mic') { if (o.ear && !s.ear) s.ear = o.ear.open({ rate: Number(m.rate) || 16000, on: e => s.mind.hear(e) }) }
->         else if (m.t === 'draft' || m.t === 'final') s.mind.hear({ type: m.t, text: String(m.text ?? '') })
->         else if (m.t === 'played') s.played(Number(m.id), m.done ? 'done' : 'cut')
->       },
->       close(ws: any) {
->         const s: Session | undefined = ws.data.s
->         if (!s) return
->         s.ear?.close(); s.mind.close(); s.end()
->       },
+>             playStream: (line, stream) => new Promise(end => {
+>               const p = playing = { id: line.id, end, cut: false }
+>               void (async () => {
+>                 try {
+>                   send({ t: 'say', id: line.id, text: line.text, mime: await stream.mime, stream: true })
+>                   for await (const c of stream.chunks()) { if (p.cut) return; send({ t: 'chunk', id: line.id, data: Buffer.from(c).toString('base64') }) }
+>                   send({ t: 'end', id: line.id })
+>                 } catch (e: any) {
+>                   send({ t: 'end', id: line.id, error: String(e?.message ?? e) })
+>                   if (playing === p && !p.cut) { playing = undefined; end('cut') }
 > ```
 
 ## Fish Audio
@@ -499,24 +499,32 @@ The included weather tool:
 >
 > ```typescript
 > export function fishVoice(o: Common & { model?: string; voice?: string; speed?: number; language?: string } = {}): Voice {
->   return {
->     async speak(text, signal) {
->       const voice = o.voice ?? process.env.FISH_VOICE_ID
->       const res = await (o.fetch ?? fetch)(base(o) + '/v1/tts', {
->         method: 'POST', signal,
->         headers: { Authorization: 'Bearer ' + key(o), 'Content-Type': 'application/json', model: o.model ?? process.env.FISH_TTS_MODEL ?? 's2.1-pro-free' },
->         body: JSON.stringify({ text, format: 'mp3', ...(voice ? { reference_id: voice } : {}), ...(o.speed ? { prosody: { speed: o.speed, volume: 0 } } : {}), ...(o.language ? { language: o.language } : {}) }),
->       })
->       if (!res.ok) throw new FishError(res.status, 'Fish Audio speech: ' + res.status + ' ' + (await res.text()).slice(0, 200))
->       return { bytes: new Uint8Array(await res.arrayBuffer()), mime: 'audio/mpeg' }
->     },
+>   const ask = async (text: string, signal?: AbortSignal) => {
+>     const voice = o.voice ?? process.env.FISH_VOICE_ID
+>     const res = await (o.fetch ?? fetch)(base(o) + '/v1/tts', {
+>       method: 'POST', signal,
+>       headers: { Authorization: 'Bearer ' + key(o), 'Content-Type': 'application/json', model: o.model ?? process.env.FISH_TTS_MODEL ?? 's2.1-pro-free' },
+>       body: JSON.stringify({ text, format: 'mp3', ...(voice ? { reference_id: voice } : {}), ...(o.speed ? { prosody: { speed: o.speed, volume: 0 } } : {}), ...(o.language ? { language: o.language } : {}) }),
+>     })
+>     if (!res.ok) throw new FishError(res.status, 'Fish Audio speech: ' + res.status + ' ' + (await res.text()).slice(0, 200))
+>     return res
 >   }
-> }
+>   return {
+>     async speak(text, signal) { return { bytes: new Uint8Array(await (await ask(text, signal)).arrayBuffer()), mime: 'audio/mpeg' } },
+>     /** The answer is read as it arrives, so the first chunk can be played before the rest is made. */
 > ```
 
 > voice-jsx-ai/src/fish.ts · L46-L76
 >
 > ```typescript
+>     method: 'POST', body: form,
+>     headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_ASR_MODEL ?? 'transcribe-2-pro' },
+>   })
+>   if (!res.ok) throw new FishError(res.status, 'Fish Audio recognition: ' + res.status + ' ' + (await res.text()).slice(0, 200))
+>   return strip(((await res.json()) as { text?: string }).text)
+> }
+>
+> /** Live recognition: PCM in, drafts of the unfinished phrase and sealed phrases out. */
 > export function fishEar(o: Common & { model?: string; language?: string } = {}): Ear {
 >   return {
 >     open({ rate, on }) {
@@ -540,14 +548,6 @@ The included weather tool:
 >         else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
 >       }
 >       ws.onerror = () => {}
->       ws.onclose = () => { if (!closed) on({ type: 'closed', reason: ready ? 'Fish Audio closed the recognition session' : 'Fish Audio refused the recognition session' }) }
->       return {
->         audio(pcm) { if (ready) send({ type: 'audio', data: pcm }); else { waiting.push(pcm); if (waiting.length > 250) waiting.shift() } },
->         close() { closed = true; if (ready) send({ type: 'audio_done' }); setTimeout(() => { try { ws.close() } catch {} }, 500) },
->       }
->     },
->   }
-> }
 > ```
 
 ## The demo

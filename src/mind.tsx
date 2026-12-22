@@ -1,3 +1,4 @@
+import { tee } from './voice'
 // @jsxImportSource jsx-ai
 import { callLLM } from 'jsx-ai'
 import type { CallOptions } from 'jsx-ai'
@@ -311,6 +312,11 @@ export class Mind {
     this.rounds = 0; this.wake()
   }
 
+  private voiced(text: string, signal: AbortSignal): Pick<Line, 'audio' | 'stream'> {
+    if (this.o.voice.stream && this.o.mouth.playStream) { const t = tee(this.o.voice.stream(text, signal)); return { audio: t.audio, stream: t } }
+    return { audio: this.o.voice.speak(text, signal) }
+  }
+
   private prepare(text: string, after?: number) {
     text = text.trim()
     if (!text) return
@@ -322,7 +328,7 @@ export class Mind {
     const line: Line = {
       id: ++this.ids, text, at: this.now(), mark: this.heard(), seen: -1, state: 'ready',
       after: after !== undefined && Number.isFinite(after) ? Math.max(0, after) : undefined,
-      audio: this.o.voice.speak(text, stop.signal), cancel: () => stop.abort(),
+      ...this.voiced(text, stop.signal), cancel: () => stop.abort(),
     }
     line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
     this.lines.push(line)
@@ -342,7 +348,7 @@ export class Mind {
     line.state = 'speaking'; this.speaking = line; clearTimeout(this.fuse)
     this.emit({ type: 'saying', id: line.id, text: line.text })
     let end: 'done' | 'cut' | 'failed' = 'failed'
-    try { end = await this.o.mouth.play(line, await line.audio) }
+    try { end = line.stream && this.o.mouth.playStream ? await this.o.mouth.playStream(line, line.stream) : await this.o.mouth.play(line, await line.audio) }
     catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
     this.speaking = undefined; line.state = 'spoken'; this.saidAt = this.now(); this.rounds = 0
     if (end !== 'failed') {

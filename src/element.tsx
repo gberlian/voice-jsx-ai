@@ -60,6 +60,12 @@ export class VoiceAgent extends HTMLElement {
   private typed: string[] = []
   private textOnly = false
   private ears?: string
+  private session?: string
+  private tries = 0
+  private lost = 0
+  private retrying?: ReturnType<typeof setTimeout>
+  private pending: object[] = []
+  private feed?: { append(b: Uint8Array): unknown; end(error?: string): void }
 
   connectedCallback() {
     if (this.shadowRoot) return
@@ -71,7 +77,7 @@ export class VoiceAgent extends HTMLElement {
   disconnectedCallback() { this.stop() }
 
   private set(p: Partial<View>) { this.v = { ...this.v, ...p }; this.paint() }
-  private send(m: object) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)) }
+  private send(m: any) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); else if (m.t === 'played' && this.session) this.pending.push(m) }
   private fail(error: string) { this.v = { ...this.v, error }; this.stop() }
 
   private paint() {
@@ -100,12 +106,28 @@ export class VoiceAgent extends HTMLElement {
     this.player.play().catch(() => {})
     this.output()
     if (!this.textOnly) this.askMic()
+    this.session = undefined; this.tries = this.lost = 0
+    this.open()
+  }
+
+  // A dropped socket is opened again by itself for 60 s; the server keeps the conversation for the same person.
+  private lose() {
+    if (!this.session) return this.fail(this.v.error || 'The connection was lost')
+    this.lost ||= Date.now()
+    if (Date.now() - this.lost > 60_000) return this.fail('The connection was lost')
+    const ws = this.ws
+    this.feed?.end('The connection was lost'); this.feed = undefined
+    clearTimeout(this.retrying)
+    this.retrying = setTimeout(() => { if (this.ws === ws) this.open() }, Math.min(5000, 400 * 2 ** this.tries++))
+  }
+
+  private open() {
     const src = this.getAttribute('src') || new URL('voice', import.meta.url).href
     const ws = this.ws = new WebSocket(src.replace(/^http/, 'ws'))
     ws.binaryType = 'arraybuffer'
-    ws.onopen = () => this.send({ t: 'hello', user: this.user() })
+    ws.onopen = () => this.send({ t: 'hello', user: this.user(), resume: this.session })
     ws.onmessage = e => { if (typeof e.data === 'string') this.got(JSON.parse(e.data)) }
-    ws.onclose = () => { if (this.ws === ws) this.fail(this.v.error || 'The connection was lost') }
+    ws.onclose = () => { if (this.ws === ws) this.lose() }
   }
 
   /** A written phrase goes into the conversation as heard words; with none running, one starts without the microphone. */
@@ -129,6 +151,8 @@ export class VoiceAgent extends HTMLElement {
     const ws = this.ws, rec = this.rec
     this.ws = this.rec = undefined
     this.textOnly = false; this.ears = undefined; this.typed = []
+    clearTimeout(this.retrying); this.session = undefined; this.lost = this.tries = 0; this.pending = []; this.feed = undefined
+    try { ws?.send(JSON.stringify({ t: 'bye' })) } catch {}
     try { ws?.close() } catch {}
     try { rec?.stop() } catch {}
     this.release()
@@ -149,13 +173,18 @@ export class VoiceAgent extends HTMLElement {
 
   private got(m: any) {
     if (m.t === 'ready') {
-      this.ears = m.ears
+      this.ears = m.ears; this.session = m.session; this.tries = this.lost = 0
+      for (const p of this.pending.splice(0)) this.send(p)
+      if (m.resumed) { if (m.ears === 'audio' && !this.textOnly && this.ctx) this.send({ t: 'mic', rate: this.ctx.sampleRate }); return }
+      if (this.stream) this.release()
       for (const text of this.typed.splice(0)) this.send({ t: 'final', text })
       if (this.textOnly) this.set({ state: 'listening' })
       else void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
     }
     else if (m.t === 'say') this.play(m)
     else if (m.t === 'stop') this.quiet()
+    else if (m.t === 'chunk') this.feed?.append(Uint8Array.from(atob(m.data), c => c.charCodeAt(0)))
+    else if (m.t === 'end') this.feed?.end(m.error)
     else if (m.t === 'mind') {
       const e = m.e, v = this.v
       this.dispatchEvent(new CustomEvent('voice', { detail: e }))
@@ -174,7 +203,7 @@ export class VoiceAgent extends HTMLElement {
   }
 
   private ended?: (done: boolean) => void
-  private play(m: { id: number; text: string; mime: string; audio: string }) {
+  private play(m: { id: number; text: string; mime: string; audio?: string; stream?: boolean }) {
     const p = this.player
     this.playing = m.id
     clearTimeout(this.duck); this.level(1, 0); void this.out?.resume().catch(() => {})
@@ -186,8 +215,32 @@ export class VoiceAgent extends HTMLElement {
       if (this.ws) this.set({ state: 'listening' })
     }
     p.onended = () => end(true); p.onerror = () => end(false)
+    if (m.stream) { if (this.streamIn(m, p, end)) p.play().catch(() => end(false)); return }
     p.src = 'data:' + m.mime + ';base64,' + m.audio
     p.play().catch(() => end(false))
+  }
+  // The voice arrives in chunks: with MediaSource it plays from the first one, otherwise it plays when the last one is in.
+  private streamIn(m: { mime: string }, p: HTMLAudioElement, end: (done: boolean) => void) {
+    const MS = (window as any).MediaSource
+    let failed = false
+    if (MS?.isTypeSupported?.(m.mime)) {
+      const ms = new MS(), q: Uint8Array[] = []
+      let sb: any, over = false
+      const next = () => {
+        if (!sb || sb.updating) return
+        const b = q.shift()
+        if (b) { try { sb.appendBuffer(b) } catch { over = true; failed = true } }
+        else if (over && ms.readyState === 'open') try { ms.endOfStream() } catch {}
+      }
+      ms.addEventListener('sourceopen', () => { sb = ms.addSourceBuffer(m.mime); sb.addEventListener('updateend', next); next() })
+      p.src = URL.createObjectURL(ms)
+      this.feed = { append: b => { q.push(b); next() }, end: err => { over = true; if (err) failed = true; next() } }
+      p.onended = () => end(!failed)
+      return true
+    }
+    const all: Uint8Array[] = []
+    this.feed = { append: b => all.push(b), end: err => { if (err && !all.length) return end(false); p.src = URL.createObjectURL(new Blob(all as BlobPart[], { type: m.mime })); p.play().catch(() => end(false)) } }
+    return false
   }
   // Stopped while speaking: the voice fades out over 0.7 s instead of breaking off.
   private quiet() {

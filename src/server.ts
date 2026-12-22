@@ -21,7 +21,10 @@ export type VoiceServerOptions = {
   mind?: Partial<MindOptions>
 }
 
-type Session = { mind: Mind; ear?: EarSession; played(id: number, end: 'done' | 'cut'): void; end(): void }
+type Session = { user: string; mind: Mind; ear?: EarSession; ws?: any; timer?: ReturnType<typeof setTimeout>; bye?: boolean; played(id: number, end: 'done' | 'cut'): void; end(): void }
+
+/** How long a conversation is kept after its socket dropped. */
+const KEEP = 60_000
 
 let script: Promise<string> | undefined
 /** The voice-agent element as one browser script. */
@@ -31,6 +34,7 @@ export const elementScript = () => script ??= Bun.build({ entrypoints: [join(imp
 /** A Bun websocket handler for conversations, and the request handler for the socket and the element script. */
 export function voiceServer(o: VoiceServerOptions) {
   let conversations = 0
+  const sessions = new Map<string, Session>()
   return {
     /** Answers .../voice (the socket) and .../voice-agent.js; null for any other request. */
     async handle(req: Request, server: { upgrade(req: Request, o?: any): boolean }): Promise<Response | 'upgraded' | null> {
@@ -47,37 +51,65 @@ export function voiceServer(o: VoiceServerOptions) {
         let m: any
         try { m = JSON.parse(raw) } catch { return }
         if (m.t === 'hello' && !s) {
-          const send = (x: object) => { try { ws.send(JSON.stringify(x)) } catch {} }
-          let playing: { id: number; end(r: 'done' | 'cut'): void } | undefined
+          const user = String(m.user ?? 'guest')
+          const old = typeof m.resume === 'string' ? sessions.get(m.resume) : undefined
+          // A conversation is resumed only by the person it belongs to.
+          if (old && old.user === user) {
+            clearTimeout(old.timer); old.timer = undefined
+            const prev = old.ws; old.ws = ws; ws.data.s = old
+            if (prev && prev !== ws) { prev.data.s = undefined; try { prev.close() } catch {} }
+            ws.send(JSON.stringify({ t: 'ready', ears: o.ear ? 'audio' : 'text', session: m.resume, resumed: true }))
+            return
+          }
+          const id = crypto.randomUUID()
+          const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
+          let playing: { id: number; end(r: 'done' | 'cut'): void; cut: boolean } | undefined
           const mouth: Mouth = {
             play: (line, audio) => new Promise(end => {
-              playing = { id: line.id, end }
+              playing = { id: line.id, end, cut: false }
               send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
+            }),
+            playStream: (line, stream) => new Promise(end => {
+              const p = playing = { id: line.id, end, cut: false }
+              void (async () => {
+                try {
+                  send({ t: 'say', id: line.id, text: line.text, mime: await stream.mime, stream: true })
+                  for await (const c of stream.chunks()) { if (p.cut) return; send({ t: 'chunk', id: line.id, data: Buffer.from(c).toString('base64') }) }
+                  send({ t: 'end', id: line.id })
+                } catch (e: any) {
+                  send({ t: 'end', id: line.id, error: String(e?.message ?? e) })
+                  if (playing === p && !p.cut) { playing = undefined; end('cut') }
+                }
+              })()
             }),
             stop() { if (playing) send({ t: 'stop', id: playing.id }) },
           }
-          const conversation = { id: ++conversations, user: String(m.user ?? 'guest') }
+          const conversation = { id: ++conversations, user }
           const mind = new Mind({
-            instructions: o.instructions, call: o.call, tools: o.tools, memory: o.store ? o.store.memory(conversation.user) : o.memory?.(conversation.user), ...(o.store ? { history: o.store.history(conversation.user, conversation.id + '-' + Date.now()), checkpoint: true } : {}), ...o.mind, voice: o.voice, mouth,
+            instructions: o.instructions, call: o.call, tools: o.tools, memory: o.store ? o.store.memory(user) : o.memory?.(user), ...(o.store ? { history: o.store.history(user, conversation.id + '-' + Date.now()), checkpoint: true } : {}), ...o.mind, voice: o.voice, mouth,
             on: e => { send({ t: 'mind', e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
           })
-          ws.data.s = {
-            mind,
-            played(id, end) { if (playing?.id === id) { const p = playing; playing = undefined; p.end(end) } },
-            end() { const p = playing; playing = undefined; p?.end('cut') },
-          } satisfies Session
-          send({ t: 'ready', ears: o.ear ? 'audio' : 'text' })
+          const sess: Session = {
+            user, mind, ws,
+            played(i, end) { if (playing?.id === i) { const p = playing; playing = undefined; p.cut = true; p.end(end) } },
+            end() { clearTimeout(sess.timer); sessions.delete(id); sess.ear?.close(); mind.close(); const p = playing; playing = undefined; if (p) { p.cut = true; p.end('cut') } },
+          }
+          sessions.set(id, sess)
+          ws.data.s = sess
+          send({ t: 'ready', ears: o.ear ? 'audio' : 'text', session: id })
           void mind.start()
         }
         else if (!s) return
+        else if (m.t === 'bye') s.bye = true
         else if (m.t === 'mic') { if (o.ear && !s.ear) s.ear = o.ear.open({ rate: Number(m.rate) || 16000, on: e => s.mind.hear(e) }) }
         else if (m.t === 'draft' || m.t === 'final') s.mind.hear({ type: m.t, text: String(m.text ?? '') })
         else if (m.t === 'played') s.played(Number(m.id), m.done ? 'done' : 'cut')
       },
       close(ws: any) {
         const s: Session | undefined = ws.data.s
-        if (!s) return
-        s.ear?.close(); s.mind.close(); s.end()
+        if (!s || s.ws !== ws) return
+        s.ws = undefined; s.ear?.close(); s.ear = undefined
+        if (s.bye) s.end(); else s.timer = setTimeout(() => s.end(), KEEP)
       },
     },
   }
