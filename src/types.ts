@@ -36,9 +36,9 @@ export type Line = {
 
 /** Where a line is played. Resolves when it was played to the end (done) or stopped (cut). */
 export interface Mouth {
-  play(line: Line, audio: Audio): Promise<'done' | 'cut'>
+  play(line: Line, audio: Audio): Promise<'done' | 'cut' | 'failed'>
   /** Optional: plays the line from its first chunk on. */
-  playStream?(line: Line, stream: NonNullable<Line['stream']>): Promise<'done' | 'cut'>
+  playStream?(line: Line, stream: NonNullable<Line['stream']>): Promise<'done' | 'cut' | 'failed'>
   stop(): void
 }
 
@@ -52,6 +52,7 @@ export type MindEvent =
   | { type: 'thought'; text: string }
   | { type: 'prepared' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
   | { type: 'said'; id: number; text: string; cut: boolean }
+  | { type: 'unheard'; id: number; text: string; reason: string }
   | { type: 'remembered'; note: string }
   | { type: 'tool'; name: string; args: any; result: string; ms: number; failed: boolean }
   | { type: 'error'; text: string }

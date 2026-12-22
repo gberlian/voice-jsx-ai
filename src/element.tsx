@@ -6,6 +6,8 @@ const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+A
 const CSS = `
 :host{display:inline-block;font:15px/1.45 system-ui,sans-serif}
 .box{display:flex;flex-direction:column;align-items:center;gap:12px;width:min(720px,94vw)}
+button.tap{width:auto;height:auto;border-radius:10px;padding:8px 14px;font:inherit}
+button.tap::after{display:none}
 button{width:84px;height:84px;border-radius:50%;border:0;cursor:pointer;position:relative;background:color-mix(in srgb,currentColor 12%,transparent);transition:background .2s}
 button::after{content:'';position:absolute;inset:27px;border-radius:50%;background:currentColor;opacity:.45;transition:all .2s}
 .thinking button::after{animation:pulse 1s infinite}
@@ -86,6 +88,7 @@ export class VoiceAgent extends HTMLElement {
       <div className={'box ' + v.state}>
         <button aria-label={v.state === 'off' ? 'Start talking' : 'Stop'} onClick={() => (this.v.state === 'off' || this.textOnly ? this.talk() : this.stop())} />
         {v.error ? <p className='error'>{v.error}</p> : null}
+        {this.blocked ? <button className='tap' onClick={() => { this.blocked = false; this.player.play().catch(() => {}); this.paint() }}>Sound is blocked: tap to turn it on</button> : null}
         {v.said ? <p className='said'>{v.said}</p> : null}
         {v.heard ? <p className='heard'>{v.heard}</p> : null}
         {this.hasAttribute('debug') && v.items.length ? <div className='cloud'>
@@ -202,22 +205,25 @@ export class VoiceAgent extends HTMLElement {
     }
   }
 
-  private ended?: (done: boolean) => void
+  private ended?: (done: boolean, failed?: boolean) => void
+  private blocked = false
   private play(m: { id: number; text: string; mime: string; audio?: string; stream?: boolean }) {
     const p = this.player
     this.playing = m.id
     clearTimeout(this.duck); this.level(1, 0); void this.out?.resume().catch(() => {})
     this.set({ state: 'speaking', said: m.text, heard: '' })
-    const end = this.ended = (done: boolean) => {
+    const end = this.ended = (done: boolean, failed = false) => {
       if (this.playing !== m.id) return
       this.playing = 0; p.onended = p.onerror = null
-      this.send({ t: 'played', id: m.id, done })
+      if (p.src.startsWith('blob:')) URL.revokeObjectURL(p.src)
+      if (failed !== this.blocked) { this.blocked = failed; this.paint() }
+      this.send({ t: 'played', id: m.id, done, failed })
       if (this.ws) this.set({ state: 'listening' })
     }
-    p.onended = () => end(true); p.onerror = () => end(false)
-    if (m.stream) { if (this.streamIn(m, p, end)) p.play().catch(() => end(false)); return }
+    p.onended = () => end(true); p.onerror = () => end(false, true)
+    if (m.stream) { if (this.streamIn(m, p, end)) p.play().catch(() => end(false, true)); return }
     p.src = 'data:' + m.mime + ';base64,' + m.audio
-    p.play().catch(() => end(false))
+    p.play().catch(() => end(false, true))
   }
   // The voice arrives in chunks: with MediaSource it plays from the first one, otherwise it plays when the last one is in.
   private streamIn(m: { mime: string }, p: HTMLAudioElement, end: (done: boolean) => void) {
@@ -239,7 +245,7 @@ export class VoiceAgent extends HTMLElement {
       return true
     }
     const all: Uint8Array[] = []
-    this.feed = { append: b => all.push(b), end: err => { if (err && !all.length) return end(false); p.src = URL.createObjectURL(new Blob(all as BlobPart[], { type: m.mime })); p.play().catch(() => end(false)) } }
+    this.feed = { append: b => all.push(b), end: err => { if (err && !all.length) return end(false); p.src = URL.createObjectURL(new Blob(all as BlobPart[], { type: m.mime })); p.play().catch(() => end(false, true)) } }
     return false
   }
   // Stopped while speaking: the voice fades out over 0.7 s instead of breaking off.

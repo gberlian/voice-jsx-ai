@@ -7,6 +7,15 @@ import type { HistoryView, EarEvent, Line, Memory, MindEvent, Mouth, Turn, Voice
 
 type Reply = { text: string; toolCalls: readonly { name: string; args: any }[]; usage?: { inputTokens: number; outputTokens: number } }
 import type { Tool } from './types'
+const fillers = /^(?:а+х*|о+х*|э+х*|м+|хм+|угу|ага|uh+|um+|hmm+|mhm+|вдох|выдох|шум|дыхание|breath|noise|music|музыка)$/iu
+const shortAnswer = /^(?:да|нет|стоп|подожди|yes|no|stop|wait)$/iu
+/** ignore: not speech; interrupt: takes the turn from her voice; accept: heard, does not stop her. */
+export const voiceInput = (text: string, final: boolean, bargeWords = 3) => {
+  const w = words(text.replace(/\[[^\]]*\]|\([^)]*\)/g, ' '))
+  if (!w.length || w.every(x => fillers.test(x))) return 'ignore' as const
+  return w.length >= (final ? 2 : bargeWords) || (w.length === 1 && shortAnswer.test(w[0]!)) ? 'interrupt' as const : 'accept' as const
+}
+
 export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
 
 export type MindOptions = {
@@ -24,6 +33,10 @@ export type MindOptions = {
   history?: HistoryView
   /** The agent rewrites its whole memory with checkpoint; it replaces remember and automatic condensing. */
   checkpoint?: boolean
+  /** Lets the host say whether a phrase belongs to the main speaker. Default: every phrase does; the package stores no voice prints. */
+  mainSpeaker?: (text: string, final: boolean) => boolean
+  /** Longest a line may take to play before it counts as not heard, ms (default 120000). */
+  lineTimeout?: number
   /** jsx-ai call options: model, timeouts. */
   call?: CallOptions
   /** The model call; tests pass a scripted one. */
@@ -138,6 +151,7 @@ export class Mind {
   private closed = false
   private folding = false
   private timer?: ReturnType<typeof setTimeout>
+  private watch?: ReturnType<typeof setTimeout>
   private fuse?: ReturnType<typeof setTimeout>
   private now: () => number
   private llm: Model
@@ -170,7 +184,11 @@ export class Mind {
     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
     if (e.type === 'speech') { this.heardAt = t; return this.arm() }
     const text = e.text.trim()
-    if (!text || this.echo(text)) return
+    const input = voiceInput(text, e.type === 'final', this.o.bargeWords)
+    if (!text || input === 'ignore' || this.echo(text) || (this.o.mainSpeaker && !this.o.mainSpeaker(text, e.type === 'final'))) {
+      if (e.type === 'final' && this.open) { this.open = ''; this.arm(); this.listen(true) }
+      return
+    }
     const same = words(text).join(' ') === words(this.open).join(' ')
     if (e.type === 'draft') { if (same) return; this.open = text }
     else {
@@ -181,7 +199,7 @@ export class Mind {
     if (!same) { this.version++; this.heardAt = t }
     this.rounds = 0
     // Talked over: a phrase of bargeWords words (or a finished one of two) takes the turn, and her voice fades out.
-    if (this.speaking && !same && words(text).length >= (e.type === 'final' ? 2 : (this.o.bargeWords ?? 3))) this.o.mouth.stop()
+    if (this.speaking && !same && input === 'interrupt') this.o.mouth.stop()
     this.emit({ type: 'heard', text, final: e.type === 'final' })
     this.arm(); this.listen(e.type === 'final')
   }
@@ -348,10 +366,14 @@ export class Mind {
     line.state = 'speaking'; this.speaking = line; clearTimeout(this.fuse)
     this.emit({ type: 'saying', id: line.id, text: line.text })
     let end: 'done' | 'cut' | 'failed' = 'failed'
-    try { end = line.stream && this.o.mouth.playStream ? await this.o.mouth.playStream(line, line.stream) : await this.o.mouth.play(line, await line.audio) }
+    const guard = new Promise<'failed'>(r => { this.watch = setTimeout(() => { this.o.mouth.stop(); r('failed') }, this.o.lineTimeout ?? 120_000) })
+    try { end = await Promise.race([guard, (async () => line.stream && this.o.mouth.playStream ? await this.o.mouth.playStream(line, line.stream) : await this.o.mouth.play(line, await line.audio))()]) }
     catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
-    this.speaking = undefined; line.state = 'spoken'; this.saidAt = this.now(); this.rounds = 0
-    if (end !== 'failed') {
+    clearTimeout(this.watch); this.speaking = undefined; line.state = end === 'failed' ? 'dropped' : 'spoken'; this.saidAt = this.now(); this.rounds = 0
+    if (end === 'failed') {
+      this.results.push({ name: 'say', args: '#' + line.id, at: this.now(), text: 'NOT HEARD: the person heard nothing of “' + line.text + '” (sound failed). Say it again if it still matters.' }); if (this.results.length > 6) this.results.shift()
+      this.emit({ type: 'unheard', id: line.id, text: line.text, reason: 'sound failed' })
+    } else {
       this.lastSaid = line.text
       this.turns.push({ who: 'agent', text: line.text + (end === 'cut' ? ' … (cut off)' : ''), at: this.saidAt })
       this.log('agent', line.text, end === 'cut', this.saidAt)

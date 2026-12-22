@@ -21,7 +21,7 @@ export type VoiceServerOptions = {
   mind?: Partial<MindOptions>
 }
 
-type Session = { user: string; mind: Mind; ear?: EarSession; ws?: any; timer?: ReturnType<typeof setTimeout>; bye?: boolean; played(id: number, end: 'done' | 'cut'): void; end(): void }
+type Session = { user: string; mind: Mind; ear?: EarSession; ws?: any; timer?: ReturnType<typeof setTimeout>; bye?: boolean; played(id: number, end: 'done' | 'cut' | 'failed'): void; end(): void }
 
 /** How long a conversation is kept after its socket dropped. */
 const KEEP = 60_000
@@ -63,7 +63,7 @@ export function voiceServer(o: VoiceServerOptions) {
           }
           const id = crypto.randomUUID()
           const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
-          let playing: { id: number; end(r: 'done' | 'cut'): void; cut: boolean } | undefined
+          let playing: { id: number; end(r: 'done' | 'cut' | 'failed'): void; cut: boolean } | undefined
           const mouth: Mouth = {
             play: (line, audio) => new Promise(end => {
               playing = { id: line.id, end, cut: false }
@@ -103,7 +103,7 @@ export function voiceServer(o: VoiceServerOptions) {
         else if (m.t === 'bye') s.bye = true
         else if (m.t === 'mic') { if (o.ear && !s.ear) s.ear = o.ear.open({ rate: Number(m.rate) || 16000, on: e => s.mind.hear(e) }) }
         else if (m.t === 'draft' || m.t === 'final') s.mind.hear({ type: m.t, text: String(m.text ?? '') })
-        else if (m.t === 'played') s.played(Number(m.id), m.done ? 'done' : 'cut')
+        else if (m.t === 'played') s.played(Number(m.id), m.failed ? 'failed' : m.done ? 'done' : 'cut')
       },
       close(ws: any) {
         const s: Session | undefined = ws.data.s
