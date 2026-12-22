@@ -58,13 +58,13 @@ Added when the host gives tools:
 > voice-jsx-ai/src/types.ts · L45-L51
 >
 > ```typescript
+> }
+>
 > export type Turn = { who: 'person' | 'agent'; text: string; at: number }
 >
 > export type MindEvent =
 >   | { type: 'heard'; text: string; final: boolean }
 >   | { type: 'thinking' }
->   | { type: 'call'; ms: number; input: number; output: number; scene: string; calls: { name: string; args: any }[]; text: string }
->   | { type: 'system'; text: string }
 > ```
 
 > **not found:** `@voice-jsx-ai/src/mind.tsx#use` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
@@ -223,10 +223,10 @@ The included weather tool:
 >         try { m = decode(new Uint8Array(e.data as ArrayBuffer)) } catch { return }
 >         if (m.type === 'session_started') { ready = true; for (const pcm of waiting) send({ type: 'audio', data: pcm }); waiting.length = 0 }
 >         else if (m.type === 'speech_start' || m.type === 'turn_resumed') on({ type: 'speech' })
->         else if (m.type === 'draft' || m.type === 'eager_end_of_turn') on({ type: 'draft', text: strip(m.text) })
+>         else if (m.type === 'draft') on({ type: 'draft', text: strip(m.text) })
+>         else if (m.type === 'eager_end_of_turn') on({ type: 'end', text: strip(m.text) })
 >         else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
 >       }
->       ws.onerror = () => {}
 > ```
 
 ## The demo

@@ -70,7 +70,8 @@ export function fishEar(o: Common & { model?: string; language?: string } = {}):
         try { m = decode(new Uint8Array(e.data as ArrayBuffer)) } catch { return }
         if (m.type === 'session_started') { ready = true; for (const pcm of waiting) send({ type: 'audio', data: pcm }); waiting.length = 0 }
         else if (m.type === 'speech_start' || m.type === 'turn_resumed') on({ type: 'speech' })
-        else if (m.type === 'draft' || m.type === 'eager_end_of_turn') on({ type: 'draft', text: strip(m.text) })
+        else if (m.type === 'draft') on({ type: 'draft', text: strip(m.text) })
+        else if (m.type === 'eager_end_of_turn') on({ type: 'end', text: strip(m.text) })
         else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
       }
       ws.onerror = () => {}

@@ -114,6 +114,8 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
 const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x => x.isWordLike).map(x => x.segment)
 const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
 const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
+/** Words that change the meaning of an answer when they arrive at the end: negation, correction, a new question. */
+const TURNERS = /^(?:не|нет|ни|никогда|наоборот|точнее|вернее|стоп|подожди|кто|что|как|почему|где|когда|зачем|сколько|no|not|never|actually|sorry|wait|stop|why|how|what|who|where|when)$/iu
 const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
 /** An option given as a value or as a function read each time. */
 const read = <T,>(v: T | (() => T) | undefined, d: T): T => (v === undefined ? d : typeof v === 'function' ? (v as () => T)() : v)
@@ -142,6 +144,9 @@ export class Mind {
   private saidAt = -Infinity
   private lastSaid = ''
   private lastCall = -Infinity
+  private endAt = -Infinity
+  private absorbing = false
+  private pending: Turn[] = []
   private pause?: number
   private shown = ''
   private rounds = 0
@@ -182,7 +187,8 @@ export class Mind {
   hear(e: EarEvent) {
     const t = this.now()
     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
-    if (e.type === 'speech') { this.heardAt = t; return this.arm() }
+    if (e.type === 'speech') { this.heardAt = t; if (this.speaking && t - this.endAt < 1500) this.o.mouth.stop(); return this.arm() }
+    if (e.type === 'end') { this.hear({ type: 'draft', text: e.text }); if (!this.endTurn()) this.listen(true); return }
     const text = e.text.trim()
     const input = voiceInput(text, e.type === 'final', this.o.bargeWords)
     if (!text || input === 'ignore' || this.echo(text) || (this.o.mainSpeaker && !this.o.mainSpeaker(text, e.type === 'final'))) {
@@ -202,6 +208,25 @@ export class Mind {
     if (this.speaking && !same && input === 'interrupt') this.o.mouth.stop()
     this.emit({ type: 'heard', text, final: e.type === 'final' })
     this.arm(); this.listen(e.type === 'final')
+    if (e.type === 'final') this.endTurn()
+  }
+
+  /** The words of the person now: the unfinished phrase, else their last finished one. */
+  private current() { return words(this.open || [...this.turns].reverse().find(t => t.who === 'person')?.text || '') }
+
+  /** A prepared answer fits when the words added since the call saw it do not change the meaning: no negation, correction or new question. */
+  private fits(l: Line) {
+    if (!l.saw) return false
+    const had = new Set(l.saw)
+    return !this.current().some(w => !had.has(w) && TURNERS.test(w))
+  }
+
+  /** The person's turn ended: a prepared answer that still fits starts at once, with no model call. */
+  private endTurn() {
+    if (this.closed || this.speaking || this.queue.length) return false
+    const l = this.lines.filter(x => x.state === 'ready' && x.after !== undefined && this.fits(x)).sort((a, b) => b.id - a.id)[0]
+    if (!l) return false
+    this.endAt = this.now(); this.say(l); return true
   }
 
   /** A new word: the call waits gather ms for more words, or comes at once. */
@@ -217,7 +242,7 @@ export class Mind {
     const version = this.version, input = this.inputVersion, at = this.now()
     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
-    const scene = this.scene()
+    const scene = this.scene(), saw = this.current()
     // The instructions changed since the last call: the new text is announced and used from this call on.
     const system = this.system()
     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
@@ -230,7 +255,7 @@ export class Mind {
     this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
     for (const c of calls) this.act(c.name, c.args ?? {}, fresh, input)
-    for (const l of this.lines) if (l.state === 'ready') l.seen = version
+    for (const l of this.lines) if (l.state === 'ready') { l.seen = version; l.saw = saw }
     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
     this.arm()
   }
@@ -246,8 +271,11 @@ export class Mind {
   /** The moment as the model sees it. */
   scene() {
     const now = this.now(), L: string[] = []
-    L.push('Long-term memory (earlier conversations):', this.notes || '(nothing yet)', '')
-    if (this.earlier) L.push('Earlier in this conversation:', this.earlier.trim(), '')
+    // Long-term memory comes whole while the conversation is young; later the running state carries what matters and recall finds the rest.
+    const notes = this.earlier ? this.notes.slice(0, 600) + (this.notes.length > 600 ? ' … (more: use recall)' : '') : this.notes
+    L.push('Long-term memory (earlier conversations):', notes || '(nothing yet)', '')
+    if (this.earlier) L.push('State of this conversation so far:', this.earlier.trim(), '')
+    for (const t of this.pending) L.push('[' + clock(t.at - this.began) + '] ' + (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text)
     L.push('Conversation:')
     if (!this.turns.length) L.push('(nothing has been said yet)')
     for (const t of this.turns) L.push('[' + clock(t.at - this.began) + '] ' + (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text)
@@ -263,7 +291,7 @@ export class Mind {
     for (const l of kept) L.push('#' + l.id + ' “' + l.text + '” · ' + (l.state === 'queued' ? 'about to be spoken'
       : 'prepared ' + secs(now - l.at) + ' ago · ' + (this.heard() - l.mark) + ' words heard since · '
         + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')))
-    if (this.results.length) L.push('', 'Results of your tools:', ...this.results.map(r => '- ' + r.name + ' ' + r.args + ' · ' + (r.text === undefined ? 'still running' : 'came ' + secs(now - r.at) + ' ago: ' + r.text)))
+    if (this.results.length) L.push('', 'Results of your tools:', ...this.results.map(r => '- ' + r.name + ' ' + r.args + ' · ' + (r.text === undefined ? 'still running' : 'came ' + secs(now - r.at) + ' ago: ' + r.text.slice(0, 400))))
     if (this.thoughts.length) L.push('', 'Your recent thoughts:', ...this.thoughts.map(t => '- ' + t))
     return L.join(NL)
   }
@@ -427,16 +455,22 @@ export class Mind {
 
   // Short-term memory: the newest turns stay word for word, older ones become a summary.
   private fold() {
-    const short = this.o.shortTurns ?? 16
+    const short = this.o.shortTurns ?? 6
     if (this.turns.length <= short) return
-    const old = this.turns.splice(0, this.turns.length - Math.ceil(short / 2))
-    this.earlier += old.map(t => (t.who === 'agent' ? 'you' : 'person') + ': ' + t.text).join(NL) + NL
-    if (this.earlier.length <= 1600 || this.folding) return
-    this.folding = true
-    const text = this.earlier
-    void this.condense(text, 800, 'the earlier part of this conversation')
-      .then(s => { this.earlier = s + NL + this.earlier.slice(text.length) })
-      .finally(() => { this.folding = false })
+    this.pending.push(...this.turns.splice(0, this.turns.length - Math.ceil(short / 2)))
+    void this.absorb()
+  }
+
+  // Finished sentences go into a short running state, off the path to the reply; until it is written they stay in the scene.
+  private async absorb() {
+    if (this.absorbing || !this.pending.length) return
+    this.absorbing = true
+    const batch = this.pending.slice()
+    const text = (this.earlier ? 'Current state:' + NL + this.earlier + NL + NL : '') + 'New sentences:' + NL + batch.map(x => (x.who === 'agent' ? 'you' : 'person') + ': ' + x.text).join(NL)
+    try {
+      this.earlier = (await this.condense(text, 900, 'the running state of this conversation: what the person says and wants, open questions, facts with names and numbers, promises, what was already answered')).trim()
+      this.pending.splice(0, batch.length)
+    } finally { this.absorbing = false; if (this.pending.length) void this.absorb() }
   }
 
   private async condense(text: string, chars: number, what: string) {

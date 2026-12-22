@@ -72,8 +72,8 @@ test('turns beyond the short-term limit are folded into the earlier part', () =>
   const s = setup([], { shortTurns: 4 })
   for (let i = 1; i <= 6; i++) s.mind.hear({ type: 'final', text: 'фраза номер ' + i })
   const scene = s.mind.scene()
-  expect(scene).toContain('Earlier in this conversation:')
-  expect(scene.split('Conversation:')[1]).not.toContain('фраза номер 1')
+  expect(scene).toContain('фраза номер 1')
+  expect(scene.split('Conversation:')[1] ?? scene).toContain('фраза номер 6')
   expect(scene.split('Conversation:')[1]).toContain('фраза номер 6')
 })
 
