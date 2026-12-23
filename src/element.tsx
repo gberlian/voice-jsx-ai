@@ -184,6 +184,8 @@ export class VoiceAgent extends HTMLElement {
       if (this.textOnly) this.set({ state: 'listening' })
       else void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
     }
+    else if (m.t === 'preload') { this.cache.set(m.id, m); for (const k of [...this.cache.keys()].slice(0, -8)) this.cache.delete(k) }
+    else if (m.t === 'discard') this.cache.delete(m.id)
     else if (m.t === 'say') this.play(m)
     else if (m.t === 'stop') this.quiet()
     else if (m.t === 'chunk') this.feed?.append(Uint8Array.from(atob(m.data), c => c.charCodeAt(0)))
@@ -207,8 +209,10 @@ export class VoiceAgent extends HTMLElement {
 
   private ended?: (done: boolean, failed?: boolean) => void
   private blocked = false
-  private play(m: { id: number; text: string; mime: string; audio?: string; stream?: boolean }) {
+  private cache = new Map<number, { mime: string; audio: string }>()
+  private play(m: { id: number; text: string; mime: string; audio?: string; stream?: boolean; pre?: boolean }) {
     const p = this.player
+    if (m.pre) { const c = this.cache.get(m.id); this.cache.delete(m.id); if (c) { m = { ...m, mime: c.mime, audio: c.audio, stream: false } } }
     this.playing = m.id
     clearTimeout(this.duck); this.level(1, 0); void this.out?.resume().catch(() => {})
     this.set({ state: 'speaking', said: m.text, heard: '' })

@@ -41,6 +41,10 @@ export interface Mouth {
   play(line: Line, audio: Audio): Promise<'done' | 'cut' | 'failed'>
   /** Optional: plays the line from its first chunk on. */
   playStream?(line: Line, stream: NonNullable<Line['stream']>): Promise<'done' | 'cut' | 'failed'>
+  /** Optional: a line was prepared; send its audio to the player now so playing it later only has to start it. */
+  preload?(line: Line): void
+  /** Optional: a prepared line was dropped; the player forgets its audio. */
+  discard?(id: number): void
   stop(): void
 }
 

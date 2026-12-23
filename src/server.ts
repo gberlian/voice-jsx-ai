@@ -63,14 +63,21 @@ export function voiceServer(o: VoiceServerOptions) {
           }
           const id = crypto.randomUUID()
           const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
+          const pre = new Set<number>()
           let playing: { id: number; end(r: 'done' | 'cut' | 'failed'): void; cut: boolean } | undefined
           const mouth: Mouth = {
+            preload(line) {
+              line.audio.then(a => { if (line.state === 'ready' && sess.ws) { pre.add(line.id); send({ t: 'preload', id: line.id, mime: a.mime, audio: Buffer.from(a.bytes).toString('base64') }) } }, () => {})
+            },
+            discard(id) { if (pre.delete(id)) send({ t: 'discard', id }) },
             play: (line, audio) => new Promise(end => {
               playing = { id: line.id, end, cut: false }
-              send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
+              if (pre.delete(line.id)) send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, pre: true })
+              else send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
             }),
             playStream: (line, stream) => new Promise(end => {
               const p = playing = { id: line.id, end, cut: false }
+              if (pre.delete(line.id)) { send({ t: 'say', id: line.id, text: line.text, mime: '', pre: true }); return }
               void (async () => {
                 try {
                   send({ t: 'say', id: line.id, text: line.text, mime: await stream.mime, stream: true })

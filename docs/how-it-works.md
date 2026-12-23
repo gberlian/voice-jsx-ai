@@ -58,13 +58,13 @@ Added when the host gives tools:
 > voice-jsx-ai/src/types.ts · L45-L51
 >
 > ```typescript
+>   preload?(line: Line): void
+>   /** Optional: a prepared line was dropped; the player forgets its audio. */
+>   discard?(id: number): void
+>   stop(): void
 > }
 >
 > export type Turn = { who: 'person' | 'agent'; text: string; at: number }
->
-> export type MindEvent =
->   | { type: 'heard'; text: string; final: boolean }
->   | { type: 'thinking' }
 > ```
 
 > **not found:** `@voice-jsx-ai/src/mind.tsx#use` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
@@ -154,22 +154,22 @@ The included weather tool:
 >           }
 >           const id = crypto.randomUUID()
 >           const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
+>           const pre = new Set<number>()
 >           let playing: { id: number; end(r: 'done' | 'cut' | 'failed'): void; cut: boolean } | undefined
 >           const mouth: Mouth = {
+>             preload(line) {
+>               line.audio.then(a => { if (line.state === 'ready' && sess.ws) { pre.add(line.id); send({ t: 'preload', id: line.id, mime: a.mime, audio: Buffer.from(a.bytes).toString('base64') }) } }, () => {})
+>             },
+>             discard(id) { if (pre.delete(id)) send({ t: 'discard', id }) },
 >             play: (line, audio) => new Promise(end => {
 >               playing = { id: line.id, end, cut: false }
->               send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
+>               if (pre.delete(line.id)) send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, pre: true })
+>               else send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
 >             }),
 >             playStream: (line, stream) => new Promise(end => {
 >               const p = playing = { id: line.id, end, cut: false }
+>               if (pre.delete(line.id)) { send({ t: 'say', id: line.id, text: line.text, mime: '', pre: true }); return }
 >               void (async () => {
->                 try {
->                   send({ t: 'say', id: line.id, text: line.text, mime: await stream.mime, stream: true })
->                   for await (const c of stream.chunks()) { if (p.cut) return; send({ t: 'chunk', id: line.id, data: Buffer.from(c).toString('base64') }) }
->                   send({ t: 'end', id: line.id })
->                 } catch (e: any) {
->                   send({ t: 'end', id: line.id, error: String(e?.message ?? e) })
->                   if (playing === p && !p.cut) { playing = undefined; end('cut') }
 > ```
 
 ## Fish Audio

@@ -336,7 +336,7 @@ export class Mind {
       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
       this.say(l, input)
     }
-    else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
+    else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); try { this.o.mouth.discard?.(l.id) } catch {} this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
     else if (name === 'checkpoint' && this.o.checkpoint) void this.checkpoint(String(a.text ?? ''))
     else if (name === 'remember' && !this.o.checkpoint) void this.remember(String(a.note ?? ''))
@@ -378,6 +378,7 @@ export class Mind {
     }
     line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
     this.lines.push(line)
+    try { this.o.mouth.preload?.(line) } catch {}
     this.emit({ type: 'prepared', id: line.id, text, after: line.after })
     return line
   }
