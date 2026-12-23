@@ -63,7 +63,12 @@ export type MindOptions = {
   idle?: number
   /** false: nothing runs by timer; call think() and release() yourself. */
   auto?: boolean
+  /** Checked before a line is voiced: return the text to use, or undefined to drop it (e.g. against the person's corrections). */
+  vet?: (text: string) => string | undefined
 }
+
+/** A mouth throws this from play() when the line must not sound after all: it is dropped without a trace, not counted as said or as unheard. */
+export class Rejected extends Error { constructor(m = 'Superseded before playback') { super(m); this.name = 'Rejected' } }
 
 const NL = `
 `
@@ -260,6 +265,12 @@ export class Mind {
     this.arm()
   }
 
+  /** Drops every line that is prepared or queued but not yet speaking, e.g. when the person's words changed. */
+  invalidate() {
+    for (const l of this.lines) if (l.state === 'ready' || l.state === 'queued') { l.state = 'dropped'; l.cancel(); try { this.o.mouth.discard?.(l.id) } catch {} this.emit({ type: 'dropped', id: l.id, text: l.text }) }
+    this.queue = this.queue.filter(l => l.state === 'queued')
+  }
+
   /** Speaks the prepared line whose silence has come. */
   release() {
     const l = this.due()
@@ -366,6 +377,7 @@ export class Mind {
   private prepare(text: string, after?: number) {
     text = text.trim()
     if (!text) return
+    if (this.o.vet) { const v = this.o.vet(text)?.trim(); if (!v) { this.emit({ type: 'dropped', id: -1, text }); return } text = v }
     const key = words(text).join(' ')
     const same = this.lines.find(l => l.state === 'ready' && words(l.text).join(' ') === key)
     if (same) { if (after !== undefined && Number.isFinite(after)) same.after = Math.max(0, after); return same }
@@ -394,12 +406,13 @@ export class Mind {
     if (!line) return
     line.state = 'speaking'; this.speaking = line; clearTimeout(this.fuse)
     this.emit({ type: 'saying', id: line.id, text: line.text })
-    let end: 'done' | 'cut' | 'failed' = 'failed'
+    let end: 'done' | 'cut' | 'failed' = 'failed', rejected = false
     const guard = new Promise<'failed'>(r => { this.watch = setTimeout(() => { this.o.mouth.stop(); r('failed') }, this.o.lineTimeout ?? 120_000) })
     try { end = await Promise.race([guard, (async () => line.stream && this.o.mouth.playStream ? await this.o.mouth.playStream(line, line.stream) : await this.o.mouth.play(line, await line.audio))()]) }
-    catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
+    catch (e) { if ((e as Error)?.name === 'Rejected') rejected = true; else this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
     clearTimeout(this.watch); this.speaking = undefined; line.state = end === 'failed' ? 'dropped' : 'spoken'; this.saidAt = this.now(); this.rounds = 0
-    if (end === 'failed') {
+    if (rejected) { line.state = 'dropped'; this.emit({ type: 'dropped', id: line.id, text: line.text }) }
+    else if (end === 'failed') {
       this.results.push({ name: 'say', args: '#' + line.id, at: this.now(), text: 'NOT HEARD: the person heard nothing of “' + line.text + '” (sound failed). Say it again if it still matters.' }); if (this.results.length > 6) this.results.shift()
       this.emit({ type: 'unheard', id: line.id, text: line.text, reason: 'sound failed' })
     } else {

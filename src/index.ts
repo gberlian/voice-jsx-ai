@@ -1,4 +1,4 @@
-export { Mind } from './mind'
+export { Mind, Rejected } from './mind'
 export type { MindOptions, Model } from './mind'
 export { fileMemory } from './memory'
 export { sqliteStore, recallTool } from './store'
