@@ -1,6 +1,10 @@
 {
   "name": "voice-jsx-ai",
   "version": "0.2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gberlian/voice-jsx-ai.git"
+  },
   "description": "A voice agent as a jsx-ai loop: it thinks over ongoing speech, prepares lines with tools and speaks them through Fish Audio or any other speech provider",
   "type": "module",
   "license": "MIT",
