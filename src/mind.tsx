@@ -16,6 +16,16 @@ export const voiceInput = (text: string, final: boolean, bargeWords = 3) => {
   return w.length >= (final ? 2 : bargeWords) || (w.length === 1 && shortAnswer.test(w[0]!)) ? 'interrupt' as const : 'accept' as const
 }
 
+const PASSING = new Set(['REQUEST_TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE', 'ABORTED', 'RUNTIME_ERROR'])
+/** A refusal that asking again will not change: no credit, a spending or subscription limit, a rejected key or request. Timeouts, overload and rate limits pass by themselves. */
+export function refusal(e: unknown) {
+  const status = (e as { status?: unknown } | undefined)?.status
+  if (typeof status === 'number') return status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status)
+  // By class name, not instanceof: the host may call the model through its own copy of jsx-ai.
+  for (let p = e instanceof Error ? Object.getPrototypeOf(e) : null; p; p = Object.getPrototypeOf(p)) if (p.constructor?.name === 'JsxAiError') return !PASSING.has((e as { code?: string }).code ?? '')
+  return false
+}
+
 export type Model = (tree: any, options?: CallOptions) => Promise<Reply>
 
 export type MindOptions = {
@@ -37,7 +47,7 @@ export type MindOptions = {
   mainSpeaker?: (text: string, final: boolean) => boolean
   /** Longest a line may take to play before it counts as not heard, ms (default 120000). */
   lineTimeout?: number
-  /** jsx-ai call options: model, timeouts. */
+  /** jsx-ai call options (model, timeouts, spending policy), passed unchanged to every model call. */
   call?: CallOptions
   /** The model call; tests pass a scripted one. */
   llm?: Model
@@ -155,6 +165,9 @@ export class Mind {
   private pause?: number
   private shown = ''
   private rounds = 0
+  // Finished phrases so far, and the phrase at which the model was refused (-1: the last call was not refused).
+  private phrases = 0
+  private refused = -1
   private calledWords = 0
   private busy = false
   private again = false
@@ -203,7 +216,7 @@ export class Mind {
     const same = words(text).join(' ') === words(this.open).join(' ')
     if (e.type === 'draft') { if (same) return; this.open = text }
     else {
-      this.open = ''; this.sealed += words(text).length
+      this.open = ''; this.sealed += words(text).length; this.phrases++
       this.turns.push({ who: 'person', text, at: t }); this.log('person', text, false, t); this.fold()
     }
     // A final with the words of its draft is not new sound: the silence keeps counting.
@@ -244,15 +257,19 @@ export class Mind {
 
   /** One call of the model over the present moment. */
   async think() {
-    const version = this.version, input = this.inputVersion, at = this.now()
+    const version = this.version, input = this.inputVersion, at = this.now(), phrase = this.phrases
     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
     const scene = this.scene(), saw = this.current()
     // The instructions changed since the last call: the new text is announced and used from this call on.
     const system = this.system()
     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
-    const res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call })
+    let res: Reply
+    try { res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call }) }
+    catch (e) { if (refusal(e)) this.refused = phrase; throw e }
     if (this.closed) return
+    // Calls are allowed again: the sentences kept during the refusal are folded now.
+    if (this.refused >= 0) { this.refused = -1; void this.absorb() }
     // The person went on while the model was thinking: what it decided to say now is held.
     const fresh = version === this.version
     this.pause = undefined
@@ -463,7 +480,7 @@ export class Mind {
     this.notes = (this.notes ? this.notes + NL : '') + '- ' + note
     this.emit({ type: 'remembered', note })
     const limit = this.o.memoryChars ?? 3000
-    if (this.notes.length > limit) this.notes = await this.condense(this.notes, limit, 'what is known about the person')
+    if (this.notes.length > limit) this.notes = await this.condense(this.notes, limit, 'what is known about the person') ?? this.notes
     await this.o.memory?.write(this.notes).catch(e => this.emit({ type: 'error', text: String(e?.message ?? e) }))
   }
 
@@ -479,27 +496,32 @@ export class Mind {
   private async absorb() {
     if (this.absorbing || !this.pending.length) return
     this.absorbing = true
+    let kept = false
     const batch = this.pending.slice()
     const text = (this.earlier ? 'Current state:' + NL + this.earlier + NL + NL : '') + 'New sentences:' + NL + batch.map(x => (x.who === 'agent' ? 'you' : 'person') + ': ' + x.text).join(NL)
     try {
-      this.earlier = (await this.condense(text, 900, 'the running state of this conversation: what the person says and wants, open questions, facts with names and numbers, promises, what was already answered')).trim()
-      this.pending.splice(0, batch.length)
-    } finally { this.absorbing = false; if (this.pending.length) void this.absorb() }
+      const state = await this.condense(text, 900, 'the running state of this conversation: what the person says and wants, open questions, facts with names and numbers, promises, what was already answered')
+      if (state === undefined) kept = true
+      else { this.earlier = state.trim(); this.pending.splice(0, batch.length) }
+    } finally { this.absorbing = false; if (!kept && this.pending.length) void this.absorb() }
   }
 
-  private async condense(text: string, chars: number, what: string) {
+  // undefined: the model was refused, so the caller keeps the full text.
+  private async condense(text: string, chars: number, what: string): Promise<string | undefined> {
+    if (this.refused >= 0) return undefined
     try {
       const r = await this.llm(<>
         <system>{'Rewrite ' + what + ' in at most ' + chars + ' characters. Keep every fact, name, number, wish and promise; drop repetition. Answer with the rewritten text only.'}</system>
         <message role='user'>{text}</message>
       </>, { maxTokens: 700, timeoutMs: 20_000, ...this.o.call })
       return r.text?.trim() || text.slice(-chars)
-    } catch { return text.slice(-chars) }
+    } catch (e) { return refusal(e) ? undefined : text.slice(-chars) }
   }
 
   /** Asks for a call: at once after a word, later in silence. */
   wake(delay = 0) {
-    if (this.closed || this.o.auto === false) return
+    // Refused: no calls until the person finishes another phrase.
+    if (this.closed || this.o.auto === false || this.refused === this.phrases) return
     if (this.busy) { if (!delay) this.again = true; return }
     clearTimeout(this.timer)
     const at = Math.max(this.now() + delay, this.lastCall + read(this.o.pace, 400))
@@ -509,7 +531,7 @@ export class Mind {
   private async round() {
     if (this.busy || this.closed) return
     this.busy = true; this.again = false
-    try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e) }) }
+    try { await this.think() } catch (e) { this.emit({ type: 'error', text: String((e as Error)?.message ?? e), ...(refusal(e) ? { refused: true as const } : {}) }) }
     this.busy = false
     if (this.closed) return
     if (this.again) return this.wake(read(this.o.gather, 0))

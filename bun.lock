@@ -5,7 +5,7 @@
       "name": "voice-jsx-ai",
       "dependencies": {
         "@msgpack/msgpack": "^3.1.3",
-        "jsx-ai": "^0.23.1",
+        "jsx-ai": ">=0.23.1 <0.25.0",
         "tradjs": "^4.6.5",
       },
       "devDependencies": {

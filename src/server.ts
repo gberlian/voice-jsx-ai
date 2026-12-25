@@ -94,7 +94,8 @@ export function voiceServer(o: VoiceServerOptions) {
           const conversation = { id: ++conversations, user }
           const mind = new Mind({
             instructions: o.instructions, call: o.call, tools: o.tools, memory: o.store ? o.store.memory(user) : o.memory?.(user), ...(o.store ? { history: o.store.history(user, conversation.id + '-' + Date.now()), checkpoint: true } : {}), ...o.mind, voice: o.voice, mouth,
-            on: e => { send({ t: 'mind', e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
+            // Billing details stay with the host; the page gets a plain sentence.
+            on: e => { send({ t: 'mind', e: e.type === 'error' && e.refused ? { ...e, text: 'No answer is available right now. Please try again later.' } : e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
           })
           const sess: Session = {
             user, mind, ws,

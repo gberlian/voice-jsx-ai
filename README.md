@@ -46,7 +46,7 @@ const voice = voiceServer({
   ear: fishEar(),                     // leave out: the page recognizes speech itself
   memory: fileMemory('memory'),       // one Markdown file per person
   instructions: 'You are a patient language tutor.',
-  call: { model: 'claude-haiku-5-5' } // jsx-ai call options
+  call: { model: 'claude-haiku-5-5' } // jsx-ai call options, passed unchanged to every model call
 })
 
 Bun.serve({

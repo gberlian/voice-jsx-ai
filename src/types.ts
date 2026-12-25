@@ -61,7 +61,8 @@ export type MindEvent =
   | { type: 'unheard'; id: number; text: string; reason: string }
   | { type: 'remembered'; note: string }
   | { type: 'tool'; name: string; args: any; result: string; ms: number; failed: boolean }
-  | { type: 'error'; text: string }
+  /** refused: the model will not answer for now (no credit, a limit reached); it is asked again after the person's next finished phrase. */
+  | { type: 'error'; text: string; refused?: true }
 
 /** A tool of your own for the agent: what it is for, what it takes, and the function that runs it and returns text. */
 export type Tool = {

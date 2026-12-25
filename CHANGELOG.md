@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+- After a refusal that asking again will not change (no credit, a limit reached, a rejected key) the agent makes no model call until the person finishes another phrase. Before, it asked again on every step of the silence schedule. Timeouts, overload and rate limits are handled as before.
+- While refused, older sentences and long-term notes are kept whole instead of being cut.
+- The error event carries refused: true, and refusal(error) is exported. The page shows a plain sentence instead of the billing message.
+- jsx-ai 0.24 is accepted, so a host and this package can share one copy.
+- Breaking: none.
+
 ## 0.2.0
 - Message history, recall, checkpoint, forget (opt-in store).
 - Speech providers: retryVoice, fallbackVoice, fakeVoice.

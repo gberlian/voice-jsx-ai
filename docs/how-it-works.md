@@ -55,45 +55,13 @@ Added when the host gives tools:
 
 ## Tools of the host
 
-> voice-jsx-ai/src/types.ts · L45-L51
->
-> ```typescript
->   preload?(line: Line): void
->   /** Optional: a prepared line was dropped; the player forgets its audio. */
->   discard?(id: number): void
->   stop(): void
-> }
->
-> export type Turn = { who: 'person' | 'agent'; text: string; at: number }
-> ```
+> **not found:** `@voice-jsx-ai/src/types.ts#Tool` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
 > **not found:** `@voice-jsx-ai/src/mind.tsx#use` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
 The included weather tool:
 
-> voice-jsx-ai/src/tools.ts · L10-L28
->
-> ```typescript
-> /** Weather now and for three days in a named place, from Open-Meteo (no key). */
-> export const weather = (): Tool => ({
->   name: 'weather',
->   description: 'Weather now and for the next three days in a city or place.',
->   params: { place: { type: 'string', description: 'City or place name, in any language', required: true } },
->   async run(a, signal) {
->     const place = String(a.place ?? '').trim()
->     if (!place) return 'No place was named.'
->     const found = (await json('https://geocoding-api.open-meteo.com/v1/search?count=1&name=' + encodeURIComponent(place), signal)).results?.[0]
->     if (!found) return 'No place called “' + place + '” was found.'
->     const w = await json('https://api.open-meteo.com/v1/forecast?latitude=' + found.latitude + '&longitude=' + found.longitude
->       + '&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_min,temperature_2m_max,precipitation_probability_max,weather_code&timezone=auto&forecast_days=3', signal)
->     const c = w.current, d = w.daily
->     const days = (d?.time ?? []).map((day: string, i: number) => day + ': ' + Math.round(d.temperature_2m_min[i]) + ' to ' + Math.round(d.temperature_2m_max[i]) + ' °C, '
->       + (SKY[d.weather_code[i]] ?? 'code ' + d.weather_code[i]) + ', precipitation chance ' + (d.precipitation_probability_max[i] ?? 0) + '%')
->     return [found.name + (found.country ? ', ' + found.country : '') + ' now: ' + Math.round(c.temperature_2m) + ' °C (feels like ' + Math.round(c.apparent_temperature) + '), '
->       + (SKY[c.weather_code] ?? 'code ' + c.weather_code) + ', wind ' + Math.round(c.wind_speed_10m) + ' km/h.', ...days].join('\n')
->   },
-> })
-> ```
+> **not found:** `@voice-jsx-ai/src/tools.ts#weather` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
 ## Memory
 
@@ -108,126 +76,23 @@ The included weather tool:
 
 > **not found:** `@voice-jsx-ai/src/mind.tsx#round` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
+No call is made after a lasting refusal until the person finishes another phrase:
+
+> **not found:** `@voice-jsx-ai/src/mind.tsx#refusal` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+
 ## Server and socket
 
 | Page sends | Server sends |
 |---|---|
 | `hello`, `mic`, audio frames, `draft`, `final`, `played` | `ready`, `say` (text and audio), `stop`, `mind` (every event of the loop) |
 
-> voice-jsx-ai/src/server.ts · L29-L81
->
-> ```typescript
-> let script: Promise<string> | undefined
-> /** The voice-agent element as one browser script. */
-> export const elementScript = () => script ??= Bun.build({ entrypoints: [join(import.meta.dir, 'element.tsx')], target: 'browser', minify: true })
->   .then(out => out.outputs[0]!.text())
->
-> /** A Bun websocket handler for conversations, and the request handler for the socket and the element script. */
-> export function voiceServer(o: VoiceServerOptions) {
->   let conversations = 0
->   const sessions = new Map<string, Session>()
->   return {
->     /** Answers .../voice (the socket) and .../voice-agent.js; null for any other request. */
->     async handle(req: Request, server: { upgrade(req: Request, o?: any): boolean }): Promise<Response | 'upgraded' | null> {
->       const path = new URL(req.url).pathname
->       if (path.endsWith('/voice-agent.js')) return new Response(await elementScript(), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' } })
->       if (!path.endsWith('/voice')) return null
->       return server.upgrade(req, { data: {} }) ? 'upgraded' : new Response('Expected a WebSocket', { status: 426 })
->     },
->     websocket: {
->       open(_ws: any) {},
->       message(ws: any, raw: string | Uint8Array) {
->         const s: Session | undefined = ws.data.s
->         if (typeof raw !== 'string') { s?.ear?.audio(raw); return }
->         let m: any
->         try { m = JSON.parse(raw) } catch { return }
->         if (m.t === 'hello' && !s) {
->           const user = String(m.user ?? 'guest')
->           const old = typeof m.resume === 'string' ? sessions.get(m.resume) : undefined
->           // A conversation is resumed only by the person it belongs to.
->           if (old && old.user === user) {
->             clearTimeout(old.timer); old.timer = undefined
->             const prev = old.ws; old.ws = ws; ws.data.s = old
->             if (prev && prev !== ws) { prev.data.s = undefined; try { prev.close() } catch {} }
->             ws.send(JSON.stringify({ t: 'ready', ears: o.ear ? 'audio' : 'text', session: m.resume, resumed: true }))
->             return
->           }
->           const id = crypto.randomUUID()
->           const send = (x: object) => { try { sess.ws?.send(JSON.stringify(x)) } catch {} }
->           const pre = new Set<number>()
->           let playing: { id: number; end(r: 'done' | 'cut' | 'failed'): void; cut: boolean } | undefined
->           const mouth: Mouth = {
->             preload(line) {
->               line.audio.then(a => { if (line.state === 'ready' && sess.ws) { pre.add(line.id); send({ t: 'preload', id: line.id, mime: a.mime, audio: Buffer.from(a.bytes).toString('base64') }) } }, () => {})
->             },
->             discard(id) { if (pre.delete(id)) send({ t: 'discard', id }) },
->             play: (line, audio) => new Promise(end => {
->               playing = { id: line.id, end, cut: false }
->               if (pre.delete(line.id)) send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, pre: true })
->               else send({ t: 'say', id: line.id, text: line.text, mime: audio.mime, audio: Buffer.from(audio.bytes).toString('base64') })
->             }),
->             playStream: (line, stream) => new Promise(end => {
->               const p = playing = { id: line.id, end, cut: false }
->               if (pre.delete(line.id)) { send({ t: 'say', id: line.id, text: line.text, mime: '', pre: true }); return }
->               void (async () => {
-> ```
+> **not found:** `@voice-jsx-ai/src/server.ts#voiceServer` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
 ## Fish Audio
 
-> voice-jsx-ai/src/fish.ts · L17-L30
->
-> ```typescript
-> export function fishVoice(o: Common & { model?: string; voice?: string; speed?: number; language?: string } = {}): Voice {
->   const ask = async (text: string, signal?: AbortSignal) => {
->     const voice = o.voice ?? process.env.FISH_VOICE_ID
->     const res = await (o.fetch ?? fetch)(base(o) + '/v1/tts', {
->       method: 'POST', signal,
->       headers: { Authorization: 'Bearer ' + key(o), 'Content-Type': 'application/json', model: o.model ?? process.env.FISH_TTS_MODEL ?? 's2.1-pro-free' },
->       body: JSON.stringify({ text, format: 'mp3', ...(voice ? { reference_id: voice } : {}), ...(o.speed ? { prosody: { speed: o.speed, volume: 0 } } : {}), ...(o.language ? { language: o.language } : {}) }),
->     })
->     if (!res.ok) throw new FishError(res.status, 'Fish Audio speech: ' + res.status + ' ' + (await res.text()).slice(0, 200))
->     return res
->   }
->   return {
->     async speak(text, signal) { return { bytes: new Uint8Array(await (await ask(text, signal)).arrayBuffer()), mime: 'audio/mpeg' } },
->     /** The answer is read as it arrives, so the first chunk can be played before the rest is made. */
-> ```
+> **not found:** `@voice-jsx-ai/src/fish.ts#fishVoice` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
-> voice-jsx-ai/src/fish.ts · L46-L76
->
-> ```typescript
->     method: 'POST', body: form,
->     headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_ASR_MODEL ?? 'transcribe-2-pro' },
->   })
->   if (!res.ok) throw new FishError(res.status, 'Fish Audio recognition: ' + res.status + ' ' + (await res.text()).slice(0, 200))
->   return strip(((await res.json()) as { text?: string }).text)
-> }
->
-> /** Live recognition: PCM in, drafts of the unfinished phrase and sealed phrases out. */
-> export function fishEar(o: Common & { model?: string; language?: string } = {}): Ear {
->   return {
->     open({ rate, on }) {
->       const ws = new WebSocket(base(o).replace(/^http/, 'ws') + '/v1/asr/realtime', { headers: { Authorization: 'Bearer ' + key(o), model: o.model ?? process.env.FISH_STREAM_MODEL ?? 'transcribe-stream-2' } } as any)
->       ws.binaryType = 'arraybuffer'
->       let ready = false, closed = false
->       const waiting: Uint8Array[] = []
->       const send = (m: object) => { try { ws.send(encode(m)) } catch {} }
->       ws.onopen = () => send({
->         type: 'config', audio: { format: 'pcm_s16le', sample_rate: rate, channels: 1 },
->         ...(o.language ? { language_hints: [o.language] } : {}),
->         turn_detection: { mode: 'auto', eager: true },
->         results: { drafts: true, diarize: false, primary_speaker: false, tag_audio_events: false },
->       })
->       ws.onmessage = e => {
->         let m: any
->         try { m = decode(new Uint8Array(e.data as ArrayBuffer)) } catch { return }
->         if (m.type === 'session_started') { ready = true; for (const pcm of waiting) send({ type: 'audio', data: pcm }); waiting.length = 0 }
->         else if (m.type === 'speech_start' || m.type === 'turn_resumed') on({ type: 'speech' })
->         else if (m.type === 'draft') on({ type: 'draft', text: strip(m.text) })
->         else if (m.type === 'eager_end_of_turn') on({ type: 'end', text: strip(m.text) })
->         else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
->       }
-> ```
+> **not found:** `@voice-jsx-ai/src/fish.ts#fishEar` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
 
 ## The demo
 
