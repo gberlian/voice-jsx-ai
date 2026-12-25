@@ -16,13 +16,21 @@ VelenieBot src/loop.ts parts replaced: invalidate() -> mind.invalidate(); the 'S
 
 Behaviour change: word-for-word history is 6 turns (was 16); pass shortTurns: 16 to keep the old value.
 
-## 0.2.1: spending limits
+## Spending limits (0.2.1 or later)
 
-Needs the jsx-ai release with createFailover, which is not out yet.
+Needs jsx-ai 0.24.1, which npm does not have yet. Install https://github.com/gberlian/jsx-ai/releases/download/v0.24.1/jsx-ai-0.24.1.tgz (SHA-256 ec66ee28ce4decdbb1a9e9874d053e19cf996c05215e021ccf148e5324effa05). A GitHub commit pin does not load: the repository has no built files.
+
+```ts
+import { failoverFromEnv } from 'jsx-ai'
+
+const policy = failoverFromEnv()
+voiceServer({ voice, call: { model: 'claude-haiku-5-5' }, mind: { llm: policy.callLLM } })
+```
 
 | Host | Does |
 |---|---|
-| Sofia, Aga and any voiceServer host | creates one jsx-ai policy per app, with that app's own name, limits and keys, and gives its model call as mind: { llm }; replies and memory shortening both go through it |
-| Has its own llm function | calls the policy there and passes on the options it receives |
+| Every app | sets its own JSX_AI_APP, JSX_AI_LEDGER, keys (JSX_AI_RELAY_KEY_FILE for the relay) and limits on the server; replies and memory shortening both count |
+| Passes apiKey or retries in call | removes them: the policy refuses both |
+| Has its own llm function | calls policy.callLLM there and passes on the options it receives |
 | Shows its own errors | reads refused: true on the error event |
 | Switches keys itself (VelenieBot) | removes that switching when the policy is on, so only one place decides |

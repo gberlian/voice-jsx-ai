@@ -17,6 +17,8 @@ test('a refusal is told from a failure that passes', () => {
   expect(refusal(new JsxAiError('SOME_NEW_LIMIT' as any, 'limit'))).toBe(true)
   expect(refusal(new RateLimitError('Anthropic', 429, ''))).toBe(false)
   expect(refusal(new OverloadedError('Anthropic', 529, ''))).toBe(false)
+  for (const [relayReason, lasting] of [['subscription_quota', true], ['subscription_reserve', true], ['app_busy', false]] as const) expect(refusal(Object.assign(new RateLimitError('Anthropic', 429, ''), { relayReason }))).toBe(lasting)
+  expect(refusal(undefined)).toBe(false)
   expect(refusal(new JsxAiError('NETWORK_ERROR', 'x'))).toBe(false)
   expect(refusal(new Error('model down'))).toBe(false)
 })

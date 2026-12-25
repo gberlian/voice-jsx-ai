@@ -1,5 +1,3 @@
-<!-- Built by Apetown from a source with live quotes; edit the source, not this file. -->
-
 # How voice-jsx-ai works
 
 | # | What happens | Where |
@@ -13,55 +11,55 @@
 
 ## What the host configures
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#MindOptions` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#MindOptions]]
 
 ## The rules the model gets
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#RULES` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#RULES]]
 
 Added when the host gives tools:
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#TOOL_RULES` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#TOOL_RULES]]
 
 ## The tools it acts with
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#Tools` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#Tools]]
 
 ## Hearing
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#hear` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#hear]]
 
 ## One call
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#think` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#think]]
 
 ## The moment as the model sees it
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#scene` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#scene]]
 
 ## Carrying out its tool calls
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#act` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#act]]
 
 ## Preparing and speaking a line
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#prepare` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#prepare]]
 
 ## A line that speaks by itself
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#release` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#release]]
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#due` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#due]]
 
 ## Tools of the host
 
-> **not found:** `@voice-jsx-ai/src/types.ts#Tool` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/types.ts#Tool]]
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#use` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#use]]
 
 The included weather tool:
 
-> **not found:** `@voice-jsx-ai/src/tools.ts#weather` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/tools.ts#weather]]
 
 ## Memory
 
@@ -70,15 +68,15 @@ The included weather tool:
 | Long-term | one Markdown file per person, written by `remember`, condensed over 3000 characters | below, `src/memory.ts` |
 | Short-term | the newest turns word for word, older ones folded into a summary | below |
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#condense` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#condense]]
 
 ## When the next call comes
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#round` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#round]]
 
 No call is made after a lasting refusal until the person finishes another phrase:
 
-> **not found:** `@voice-jsx-ai/src/mind.tsx#refusal` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/mind.tsx#refusal]]
 
 ## Server and socket
 
@@ -86,55 +84,14 @@ No call is made after a lasting refusal until the person finishes another phrase
 |---|---|
 | `hello`, `mic`, audio frames, `draft`, `final`, `played` | `ready`, `say` (text and audio), `stop`, `mind` (every event of the loop) |
 
-> **not found:** `@voice-jsx-ai/src/server.ts#voiceServer` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/server.ts#voiceServer]]
 
 ## Fish Audio
 
-> **not found:** `@voice-jsx-ai/src/fish.ts#fishVoice` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/fish.ts#fishVoice]]
 
-> **not found:** `@voice-jsx-ai/src/fish.ts#fishEar` (headings, phrases and block ids work in Markdown files only; use #L10-L20)
+![[../src/fish.ts#fishEar]]
 
 ## The demo
 
-> voice-jsx-ai/examples/server.ts
->
-> ```typescript
-> // A page with the voice-agent element and the server behind it.
-> //   FISH_API_KEY=... ANTHROPIC_API_KEY=... bun examples/server.ts
-> // VOICE_EAR=browser: the page recognizes speech itself (Chrome) instead of Fish Audio live recognition.
-> // VOICE_LANGUAGE=ru-RU: the language of the conversation, for recognition.
-> import { fileMemory } from '../src/index'
-> import { fishEar, fishVoice } from '../src/fish'
-> import { voiceServer } from '../src/server'
-> import { weather } from '../src/tools'
->
-> const voice = voiceServer({
->   voice: fishVoice(),
->   ear: process.env.VOICE_EAR === 'browser' ? undefined : fishEar({ language: process.env.VOICE_LANGUAGE?.split('-')[0] }),
->   memory: fileMemory(process.env.VOICE_MEMORY ?? '.voice-memory'),
->   instructions: process.env.VOICE_INSTRUCTIONS,
->   tools: [weather()],
->   call: { model: process.env.JSX_AI_MODEL ?? 'claude-haiku-5-5' },
-> })
->
-> const page = `<!doctype html>
-> <html lang='en'>
-> <meta charset='utf-8'>
-> <meta name='viewport' content='width=device-width,initial-scale=1'>
-> <title>voice-jsx-ai</title>
-> <style>html{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0e11;color:#e8e8ea}</style>
-> <voice-agent debug${process.env.VOICE_LANGUAGE ? ` lang='${process.env.VOICE_LANGUAGE}'` : ''}></voice-agent>
-> <script type='module' src='voice-agent.js'></script>
-> </html>`
->
-> const server = Bun.serve({
->   port: Number(process.env.PORT) || 4000,
->   websocket: voice.websocket,
->   async fetch(req, srv) {
->     const r = await voice.handle(req, srv)
->     if (r === 'upgraded') return undefined as any
->     return r ?? new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
->   },
-> })
-> console.log('voice-jsx-ai demo on http://127.0.0.1:' + server.port)
-> ```
+![[../examples/server.ts]]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+- A used-up shared subscription, reported by the relay, stops model calls until the next finished phrase, like the other lasting refusals.
+- shortEcho(text, own): a host decides whether a short phrase is her own voice coming back or an answer that repeats her words. Off by default.
+- An answer that is only a number (25) is heard.
+- A line that differs from the last one only in a number is spoken instead of being dropped as a repeat.
+- Breaking: none.
+
 ## 0.2.1
 - After a refusal that asking again will not change (no credit, a limit reached, a rejected key) the agent makes no model call until the person finishes another phrase. Before, it asked again on every step of the silence schedule. Timeouts, overload and rate limits are handled as before.
 - While refused, older sentences and long-term notes are kept whole instead of being cut.

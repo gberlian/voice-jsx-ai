@@ -19,7 +19,9 @@ export const voiceInput = (text: string, final: boolean, bargeWords = 3) => {
 const PASSING = new Set(['REQUEST_TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE', 'ABORTED', 'RUNTIME_ERROR'])
 /** A refusal that asking again will not change: no credit, a spending or subscription limit, a rejected key or request. Timeouts, overload and rate limits pass by themselves. */
 export function refusal(e: unknown) {
-  const status = (e as { status?: unknown } | undefined)?.status
+  const { status, relayReason } = (e ?? {}) as { status?: unknown; relayReason?: unknown }
+  // The subscription relay answers 429 for these too, but they last for hours.
+  if (relayReason === 'subscription_quota' || relayReason === 'subscription_reserve') return true
   if (typeof status === 'number') return status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status)
   // By class name, not instanceof: the host may call the model through its own copy of jsx-ai.
   for (let p = e instanceof Error ? Object.getPrototypeOf(e) : null; p; p = Object.getPrototypeOf(p)) if (p.constructor?.name === 'JsxAiError') return !PASSING.has((e as { code?: string }).code ?? '')
@@ -73,6 +75,8 @@ export type MindOptions = {
   idle?: number
   /** false: nothing runs by timer; call think() and release() yourself. */
   auto?: boolean
+  /** Decides whether a phrase of up to 4 words is her own voice coming back through the microphone (true: ignored); own is her line. Default: 70% of its words are in her line. */
+  shortEcho?: (text: string, own: string) => boolean
   /** Checked before a line is voiced: return the text to use, or undefined to drop it (e.g. against the person's corrections). */
   vet?: (text: string) => string | undefined
 }
@@ -126,7 +130,8 @@ const Tools = ({ cp }: { cp?: boolean }) => <>
 </>
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
-const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x => x.isWordLike).map(x => x.segment)
+// Numbers count as words; Bun does not mark them as word-like.
+const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x => x.isWordLike || /\p{N}/u.test(x.segment)).map(x => x.segment)
 const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
 const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
 /** Words that change the meaning of an answer when they arrive at the end: negation, correction, a new question. */
@@ -260,12 +265,12 @@ export class Mind {
     const version = this.version, input = this.inputVersion, at = this.now(), phrase = this.phrases
     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
-    const scene = this.scene(), saw = this.current()
+    const moment = this.scene(), saw = this.current()
     // The instructions changed since the last call: the new text is announced and used from this call on.
     const system = this.system()
     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
     let res: Reply
-    try { res = await this.llm(this.prompt(scene), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call }) }
+    try { res = await this.llm(this.prompt(moment), { maxTokens: 600, timeoutMs: 12_000, ...this.o.call }) }
     catch (e) { if (refusal(e)) this.refused = phrase; throw e }
     if (this.closed) return
     // Calls are allowed again: the sentences kept during the refusal are folded now.
@@ -274,7 +279,7 @@ export class Mind {
     const fresh = version === this.version
     this.pause = undefined
     const calls = res.toolCalls ?? []
-    this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
+    this.emit({ type: 'call', ms: this.now() - at, input: res.usage?.inputTokens ?? 0, output: res.usage?.outputTokens ?? 0, scene: moment, calls: calls.map(c => ({ name: c.name, args: c.args ?? {} })), text: res.text?.trim() ?? '' })
     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
     for (const c of calls) this.act(c.name, c.args ?? {}, fresh, input)
     for (const l of this.lines) if (l.state === 'ready') { l.seen = version; l.saw = saw }
@@ -348,6 +353,7 @@ export class Mind {
     const own = this.speaking?.text ?? (this.now() - this.saidAt < 2500 ? this.lastSaid : '')
     if (!own) return false
     const mine = new Set(words(own)), w = words(text)
+    if (this.o.shortEcho && w.length <= 4) return this.o.shortEcho(text, own)
     return w.length > 0 && w.filter(x => mine.has(x)).length / w.length >= 0.7
   }
 
