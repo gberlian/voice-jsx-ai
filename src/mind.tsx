@@ -135,7 +135,9 @@ const words = (s: string) => [...segmenter.segment(s.toLowerCase())].filter(x =>
 const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
 const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
 /** Words that change the meaning of an answer when they arrive at the end: negation, correction, a new question. */
-const TURNERS = /^(?:не|нет|ни|никогда|наоборот|точнее|вернее|стоп|подожди|кто|что|как|почему|где|когда|зачем|сколько|no|not|never|actually|sorry|wait|stop|why|how|what|who|where|when)$/iu
+const TURNERS = /^(?:не|нет|ни|никогда|лучше|вместо|наоборот|точнее|вернее|стоп|подожди|кто|что|как|почему|где|когда|зачем|сколько|no|not|never|instead|rather|actually|sorry|wait|stop|why|how|what|who|where|when)$/iu
+/** A phrase that ends as a question. */
+const ASKED = /[?？؟][\s"'»”)]*$/u
 const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
 /** An option given as a value or as a function read each time. */
 const read = <T,>(v: T | (() => T) | undefined, d: T): T => (v === undefined ? d : typeof v === 'function' ? (v as () => T)() : v)
@@ -154,6 +156,9 @@ export class Mind {
   speaking?: Line
   private queue: Line[] = []
   private results: { name: string; args: string; at: number; text?: string }[] = []
+  private awaitingFinal = false
+  private onEnd?: Line
+  private interruptedAt = -1
   private version = 0
   private inputVersion = 0
   private answeredInput = -1
@@ -211,15 +216,20 @@ export class Mind {
     const t = this.now()
     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
     if (e.type === 'speech') { this.heardAt = t; if (this.speaking && t - this.endAt < 1500) this.o.mouth.stop(); return this.arm() }
-    if (e.type === 'end') { this.hear({ type: 'draft', text: e.text }); if (!this.endTurn()) this.listen(true); return }
     const text = e.text.trim()
     const input = voiceInput(text, e.type === 'final', this.o.bargeWords)
     if (!text || input === 'ignore' || this.echo(text) || (this.o.mainSpeaker && !this.o.mainSpeaker(text, e.type === 'final'))) {
       if (e.type === 'final' && this.open) { this.open = ''; this.arm(); this.listen(true) }
       return
     }
+    if (e.type === 'final') this.awaitingFinal = false
     const same = words(text).join(' ') === words(this.open).join(' ')
-    if (e.type === 'draft') { if (same) return; this.open = text }
+    if (e.type !== 'final') {
+      if (same && e.type === 'draft') return
+      this.open = text
+      // An eager end can be a thinking pause. Hold even a short silence timer until confirmation.
+      if (e.type === 'end') this.awaitingFinal = !ASKED.test(text)
+    }
     else {
       this.open = ''; this.sealed += words(text).length; this.phrases++
       this.turns.push({ who: 'person', text, at: t }); this.log('person', text, false, t); this.fold()
@@ -228,10 +238,24 @@ export class Mind {
     if (!same) { this.version++; this.heardAt = t }
     this.rounds = 0
     // Talked over: a phrase of bargeWords words (or a finished one of two) takes the turn, and her voice fades out.
-    if (this.speaking && !same && input === 'interrupt') this.o.mouth.stop()
-    this.emit({ type: 'heard', text, final: e.type === 'final' })
-    this.arm(); this.listen(e.type === 'final')
-    if (e.type === 'final') this.endTurn()
+    if (this.speaking && !same && input === 'interrupt') {
+      this.interruptedAt = this.version
+      this.o.mouth.stop()
+    }
+    // A held draft must not be selectable by number after a correction, even if another call follows.
+    if (this.onEnd && !this.fits(this.onEnd)) this.drop(this.onEnd)
+    if (!same || e.type === 'final') this.emit({ type: 'heard', text, final: e.type === 'final' })
+    this.arm()
+    if (e.type === 'end') {
+      if (!this.awaitingFinal && this.endTurn()) return
+      if (!this.fitting()) this.listen(true)
+      return
+    }
+    this.listen(e.type === 'final')
+    if (e.type === 'final') {
+      this.endTurn()
+      if (this.onEnd) this.drop(this.onEnd)
+    }
   }
 
   /** The words of the person now: the unfinished phrase, else their last finished one. */
@@ -240,14 +264,23 @@ export class Mind {
   /** A prepared answer fits when the words added since the call saw it do not change the meaning: no negation, correction or new question. */
   private fits(l: Line) {
     if (!l.saw) return false
+    const now = this.current()
+    // A new clause is not a recognition tweak. Recheck it even without a negation ("a film ... a book instead").
+    if (!l.saw.length || Math.abs(now.length - l.saw.length) > 2) return false
     const had = new Set(l.saw)
-    return !this.current().some(w => !had.has(w) && TURNERS.test(w))
+    const added = now.filter(w => !had.has(w))
+    return added.length <= 2 && added.length < now.length && !added.some(w => TURNERS.test(w))
+  }
+
+  /** The newest prepared answer that fits and could start now. */
+  private fitting() {
+    if (this.closed || this.speaking || this.queue.length) return
+    return this.lines.filter(x => x.state === 'ready' && (x.after !== undefined || x === this.onEnd) && this.fits(x)).sort((a, b) => b.id - a.id)[0]
   }
 
   /** The person's turn ended: a prepared answer that still fits starts at once, with no model call. */
   private endTurn() {
-    if (this.closed || this.speaking || this.queue.length) return false
-    const l = this.lines.filter(x => x.state === 'ready' && x.after !== undefined && this.fits(x)).sort((a, b) => b.id - a.id)[0]
+    const l = this.fitting()
     if (!l) return false
     this.endAt = this.now(); this.say(l); return true
   }
@@ -287,9 +320,17 @@ export class Mind {
     this.arm()
   }
 
+  private drop(l: Line) {
+    if (l === this.onEnd) this.onEnd = undefined
+    if (l.state !== 'ready' && l.state !== 'queued') return
+    l.state = 'dropped'; l.cancel()
+    try { this.o.mouth.discard?.(l.id) } catch {}
+    this.emit({ type: 'dropped', id: l.id, text: l.text })
+  }
+
   /** Drops every line that is prepared or queued but not yet speaking, e.g. when the person's words changed. */
   invalidate() {
-    for (const l of this.lines) if (l.state === 'ready' || l.state === 'queued') { l.state = 'dropped'; l.cancel(); try { this.o.mouth.discard?.(l.id) } catch {} this.emit({ type: 'dropped', id: l.id, text: l.text }) }
+    for (const l of this.lines) this.drop(l)
     this.queue = this.queue.filter(l => l.state === 'queued')
   }
 
@@ -368,9 +409,17 @@ export class Mind {
       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
       if (!l) return
       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
+      // A new line written while words are still coming is a candidate, not permission to interrupt.
+      // Explicitly selecting a prepared line by number remains supported for draft-only ears.
+      if (this.open && !a.over && (this.awaitingFinal || (a.line == null && this.interruptedAt !== this.version))) {
+        if (this.onEnd && this.onEnd !== l) this.drop(this.onEnd)
+        this.onEnd = l
+        this.emit({ type: 'held', id: l.id, text: l.text })
+        return
+      }
       this.say(l, input)
     }
-    else if (name === 'drop') { const l = ready(); if (l) { l.state = 'dropped'; l.cancel(); try { this.o.mouth.discard?.(l.id) } catch {} this.emit({ type: 'dropped', id: l.id, text: l.text }) } }
+    else if (name === 'drop') { const l = ready(); if (l) this.drop(l) }
     else if (name === 'stop') { if (this.speaking) this.o.mouth.stop() }
     else if (name === 'checkpoint' && this.o.checkpoint) void this.checkpoint(String(a.text ?? ''))
     else if (name === 'remember' && !this.o.checkpoint) void this.remember(String(a.note ?? ''))
@@ -419,6 +468,8 @@ export class Mind {
   }
 
   private say(l: Line, input = this.inputVersion) {
+    if (this.onEnd && this.onEnd !== l) this.drop(this.onEnd)
+    this.onEnd = undefined
     this.answeredInput = Math.max(this.answeredInput, input)
     l.state = 'queued'; this.queue.push(l); void this.pump()
   }
@@ -451,7 +502,7 @@ export class Mind {
 
   // The line that would speak by itself: only one that a call has seen together with every word heard so far.
   private due() {
-    if (this.speaking || this.queue.length) return
+    if (this.awaitingFinal || this.speaking || this.queue.length) return
     return this.lines.filter(l => l.state === 'ready' && l.after !== undefined && l.seen === this.version).sort((a, b) => a.after! - b.after!)[0]
   }
   private arm() {

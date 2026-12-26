@@ -4,7 +4,7 @@
 |---|---|---|
 | 1 | The page sends the microphone as 16-bit PCM over one socket | `src/element.tsx` |
 | 2 | Fish Audio turns it into a growing draft of the phrase, then a final | `src/fish.ts` |
-| 3 | Every new word wakes the loop: one jsx-ai call sees the whole moment | `src/mind.tsx` |
+| 3 | A finished phrase or enough new words wake the loop; one jsx-ai call sees the current scene | `src/mind.tsx` |
 | 4 | The model answers with tools: prepare a line, say it, drop it, stop, remember, think, wait, or a tool of the host | `src/mind.tsx` |
 | 5 | A prepared line gets its voice at once and is played when the model says so or after the silence it set | `src/mind.tsx`, `src/fish.ts` |
 | 6 | The page plays the line, reports its end, and shows the cloud of lines and every model call | `src/element.tsx` |
@@ -28,6 +28,14 @@ Added when the host gives tools:
 ## Hearing
 
 ![[../src/mind.tsx#hear]]
+
+The early signal can release a fitting answer to a question. After a statement confirmation takes priority over the timer.
+
+![[../src/mind.tsx#ASKED]]
+
+![[../src/mind.tsx#fits]]
+
+![[../src/mind.tsx#endTurn]]
 
 ## One call
 
@@ -82,9 +90,21 @@ No call is made after a lasting refusal until the person finishes another phrase
 
 | Page sends | Server sends |
 |---|---|
-| `hello`, `mic`, audio frames, `draft`, `final`, `played` | `ready`, `say` (text and audio), `stop`, `mind` (every event of the loop) |
+| `hello`, `mic`, audio frames, `draft`, `final`, `played` | `ready`, `preload`, `discard`, `say`, `chunk`, `end`, `stop`, `mind` |
 
 ![[../src/server.ts#voiceServer]]
+
+## Browser playback
+
+![[../src/element.tsx#got]]
+
+![[../src/element.tsx#micFailure]]
+
+![[../src/element.tsx#retrySound]]
+
+![[../src/element.tsx#streamIn]]
+
+![[measurements.md]]
 
 ## Fish Audio
 

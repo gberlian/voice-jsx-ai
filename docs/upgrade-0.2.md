@@ -1,6 +1,6 @@
 # Upgrading 0.1.0 to 0.2.0
 
-Set "voice-jsx-ai": "^0.2.0". Nothing else is required.
+Set "voice-jsx-ai": "^0.2.3". Nothing else is required.
 
 | Need | 0.2.0 |
 |---|---|
@@ -10,7 +10,7 @@ Set "voice-jsx-ai": "^0.2.0". Nothing else is required.
 | Filter a line against corrections before it is voiced | vet: text => text or undefined |
 | Drop every prepared line when words change | mind.invalidate() |
 | One reply per turn | oneSayPerInput: true |
-| Speak only confirmed text | prepared lines release on the end-of-turn signal; changed meaning blocks them |
+| Speak only confirmed text | forward early hints as drafts and send final on confirmation. In 0.2.3 an end with a question mark can still release a fitting answer early. |
 
 VelenieBot src/loop.ts parts replaced: invalidate() -> mind.invalidate(); the 'Superseded before playback' throws -> Rejected; the corrections filter in decide -> vet; one reply per turn -> oneSayPerInput. Still Velenie's own: methodology rules, path answers, practice mode, the pause hold.
 
@@ -18,7 +18,7 @@ Behaviour change: word-for-word history is 6 turns (was 16); pass shortTurns: 16
 
 ## Spending limits (0.2.1 or later)
 
-Needs jsx-ai 0.24.1, which npm does not have yet. Install https://github.com/gberlian/jsx-ai/releases/download/v0.24.1/jsx-ai-0.24.1.tgz (SHA-256 ec66ee28ce4decdbb1a9e9874d053e19cf996c05215e021ccf148e5324effa05). A GitHub commit pin does not load: the repository has no built files.
+Install jsx-ai@0.24.1 from npm.
 
 ```ts
 import { failoverFromEnv } from 'jsx-ai'

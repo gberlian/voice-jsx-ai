@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- An early end after a statement holds automatic playback for confirmation. A punctuated question can release a fitting reply immediately. A new say during a draft is held unless explicitly interrupting or acknowledging a barge-in. Superseded held lines are discarded.
+- Microphone failure leaves playback connected. A tap can start the original blocked stream; a socket drop after its last chunk no longer marks the line cut.
+- No required API change. Custom recognizers should send final after end, including for statements.
+
 ## 0.2.2
 - A used-up shared subscription, reported by the relay, stops model calls until the next finished phrase, like the other lasting refusals.
 - shortEcho(text, own): a host decides whether a short phrase is her own voice coming back or an answer that repeats her words. Off by default.

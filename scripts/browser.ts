@@ -1,28 +1,149 @@
-// Real Chrome with a recorded voice as the microphone, real Fish (proxy), real model. CHROME_PATH=/tmp/bt/chrome.sh bun scripts/browser.ts [seconds]
-import { readFileSync } from 'node:fs'
-import { voiceServer } from '../src/server'
-import { fishVoice, fishEar } from '../src/fish'
-import { launch } from '/Users/gur/.claude/skills/browser/chrome.ts'
-const env = Object.fromEntries(readFileSync(process.env.HOME + '/.config/velenie-voice/env', 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
-process.env.JSX_AI_ANTHROPIC_AUTH = 'claude-code'; process.env.JSX_AI_CLAUDE_CREDENTIALS = '/tmp/cc/creds.json'
+// Turn timing in real Chrome: recorded Russian speech as the microphone, real Fish through the proxy, a scripted model.
+//   bun scripts/browser.ts [--turns 10] [--model-ms 800] [--after 3] [--root <folder of another version>] [--shot file.png] [--json file.json] [--log]
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fishEar } from '../src/fish'
+
+const arg = (n: string, d = '') => { const i = process.argv.indexOf('--' + n); return i < 0 ? d : process.argv[i + 1] ?? '' }
+const root = resolve(arg('root', join(import.meta.dir, '..')))
+const turns = Number(arg('turns', '10')), modelMs = Number(arg('model-ms', '800')), after = Number(arg('after', '3'))
+const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+const { voiceServer } = await import(join(root, 'src/server.ts'))
+const { fishVoice } = await import(join(root, 'src/fish.ts'))
+
+// The speech: phrases read by the system voice, 7 s apart; [[slnc]] is a thinking pause inside a phrase.
+const PHRASES = [
+  'Я думаю переехать в другой город, но не уверен.',
+  'Расскажи мне что-нибудь хорошее про осень.',
+  'Как ты думаешь, стоит ли мне учить новый язык?',
+  'Сегодня был очень длинный день на работе. [[slnc 1000]] Я хочу просто помолчать и отдохнуть.',
+  'Мне кажется, я слишком много волнуюсь.',
+  'Что бы ты посоветовала почитать вечером?',
+  'Я хотел позвонить брату, [[slnc 1200]] но так и не решился.',
+  'Завтра у меня важная встреча с новым начальником.',
+  'Почему по утрам так трудно вставать?',
+  'Знаешь, я давно мечтаю о море, [[slnc 900]] но всё время откладываю поездку.',
+]
+const REPLIES = ['Понимаю тебя, расскажи подробнее.', 'Хороший вопрос, давай подумаем вместе.', 'Слышу, это правда непросто.', 'Мне интересно, что было дальше.', 'Давай начнём с самого простого.', 'А чего тебе хочется больше всего?', 'Попробуй прислушаться к себе.']
+const RATE = 16000, LEAD = 3, GAP = 7
+const dir = join(process.env.HOME!, '.cache/voice-jsx-ai-bench/speech')
+mkdirSync(dir, { recursive: true })
+const clips = PHRASES.slice(0, turns).map(p => {
+  const f = join(dir, Bun.hash(p).toString(36))
+  if (!existsSync(f + '.pcm')) {
+    const trim = 'silenceremove=start_periods=1:start_threshold=-45dB'
+    for (const c of [['say', '-v', 'Milena', '-o', f + '.aiff', p], ['ffmpeg', '-y', '-loglevel', 'error', '-i', f + '.aiff', '-af', trim + ',areverse,' + trim + ',areverse', '-ar', String(RATE), '-ac', '1', '-f', 's16le', f + '.pcm']]) {
+      const r = Bun.spawnSync(c); if (r.exitCode) throw new Error(c[0] + ': ' + r.stderr)
+    }
+  }
+  return readFileSync(f + '.pcm')
+})
+const pcm = Buffer.concat([Buffer.alloc(LEAD * RATE * 2), ...clips.flatMap(c => [c, Buffer.alloc(GAP * RATE * 2)])])
+const head = Buffer.alloc(44)
+head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22)
+head.writeUInt32LE(RATE, 24); head.writeUInt32LE(RATE * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40)
+writeFileSync(join(dir, 'speech.wav'), Buffer.concat([head, pcm]))
+let seconds = 2
+for (let i = 0; i < turns; i++) seconds += (i % PHRASES.length ? 0 : LEAD) + clips[i % PHRASES.length]!.length / 2 / RATE + GAP
+
+const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
+const wrapper = join(dir, 'chrome.sh')
+writeFileSync(wrapper, '#!/bin/sh\nexec ' + quote(process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome') + ' --use-fake-ui-for-media-stream --use-fake-device-for-media-stream --use-file-for-fake-audio-capture=' + quote(join(dir, 'speech.wav')) + ' --autoplay-policy=no-user-gesture-required "$@"\n')
+chmodSync(wrapper, 0o755); process.env.CHROME_PATH = wrapper
+const { launch } = await import(join(process.env.HOME!, '.claude/skills/browser/chrome.ts'))
+
+const env = Object.fromEntries(readFileSync(process.env.HOME + '/.config/velenie-voice/env', 'utf8').split('\n').filter(l => l.includes('=')).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '')]))
+if (!env.FISH_PROXY_TOKEN) throw Error('Fish proxy access not configured')
 const px = { baseUrl: 'https://voice.arpeh.xyz', apiKey: env.FISH_PROXY_TOKEN }
+const log: { t: number; k: string; v: string }[] = []
+const note = (k: string, v = '') => log.push({ t: Date.now(), k, v })
+
+// 0.1.0 knew Fish's early end-of-turn signal only as a draft; it gets it the same way here.
+const knowsEnd = readFileSync(join(root, 'src/fish.ts'), 'utf8').includes("type: 'end'")
 const fe = fishEar({ ...px, language: 'ru' })
-let said = -1
-const log: { t: number; k: string; v?: string }[] = []
-const ear = { open(a: any) { return fe.open({ ...a, on: (e: any) => { log.push({ t: Date.now(), k: 'ear:' + e.type, v: e.text }); a.on(e) } }) } }
-const v = voiceServer({ voice: fishVoice(px), ear: ear as any, mind: { llm: (async () => { await Bun.sleep(300); const f = log.filter(l => l.k === 'ear:final').length; if (f > said) { said = f; return { text: '', toolCalls: [{ name: 'say', args: { text: 'Понимаю. Расскажи подробнее, что тебя тревожит?', after_silence: 60 } }] } } return { text: '', toolCalls: [{ name: 'wait', args: { seconds: 60 } }] } }) as any },
-  instructions: 'Ты собеседник. Отвечай коротко, по-русски.', on: e => { log.push({ t: Date.now(), k: 'mind:' + e.type, v: (e.text ?? '').split(String.fromCharCode(10)).join(' | ').slice(0, 900) }) } })
-const server = Bun.serve({ port: 4101, websocket: v.websocket, async fetch(req, srv) {
+const ear = { open: (a: any) => fe.open({ ...a, on: (e: any) => { note('ear:' + e.type, e.text ?? e.reason); a.on(e.type === 'end' && !knowsEnd ? { ...e, type: 'draft' } : e) } }) }
+
+// The scripted model prepares one reply while the person talks and says it when their phrase is finished. It sees the state at the start of the call.
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+let heard = '', final = false, answered = '', ready = 0, n = 0, calls = 0
+const llm = async (prompt: any) => {
+  let p = ''; try { p = JSON.stringify(prompt) } catch {}
+  if (p.includes('"Rewrite ')) { await Bun.sleep(modelMs); return { text: 'Собеседник делится мыслями.', toolCalls: [] } }
+  calls++
+  const s = { open: !!heard && norm(heard) !== norm(answered), final, ready }
+  await Bun.sleep(modelMs)
+  const call = (name: string, args: object) => ({ text: '', toolCalls: [{ name, args }] })
+  if (!s.open) return call('wait', { seconds: 60 })
+  if (s.ready) return s.final ? call('say', { line: s.ready }) : call('wait', { seconds: 60 })
+  const text = REPLIES[n++ % REPLIES.length]!
+  return s.final ? call('say', { text }) : call('prepare', { text, after_silence: after })
+}
+const v = voiceServer({
+  voice: fishVoice(px), ear, mind: { llm }, instructions: 'Ты собеседник.',
+  on: (e: any) => {
+    if (e.type === 'heard') { heard = e.text; final = e.final }
+    else if (e.type === 'prepared') ready = e.id
+    else if (e.type === 'saying') { answered = heard; if (ready === e.id) ready = 0 }
+    else if (e.type === 'dropped' && ready === e.id) ready = 0
+    if (e.type !== 'thinking' && e.type !== 'call' && e.type !== 'system') note('mind:' + e.type, (e.id ? '#' + e.id + ' ' : '') + (e.text ?? '').split('\n').join(' ') + (e.cut ? ' (cut)' : ''))
+  },
+})
+
+// In the page: when speech leaves the microphone, when a line is asked for, and when the player really makes a sound.
+const PROBE = `window.__loud=[];window.__gaps=[];let last=0;window.__says=[];const S=WebSocket;window.WebSocket=class extends S{constructor(...a){super(...a);this.addEventListener('message',e=>{if(typeof e.data!=='string')return;const m=JSON.parse(e.data);if(m.t==='say')__says.push({t:Date.now(),id:m.id,pre:!!m.pre,stream:!!m.stream})})}
+send(d){if(typeof d!=='string'){const now=Date.now();if(last&&now-last>300)__gaps.push([last,now]);last=now;const x=new Int16Array(d.buffer??d);let q=0;for(const s of x)q+=s*s;if(Math.sqrt(q/x.length)>250)__loud.push(Date.now())}super.send(d)}};
+window.__arm=()=>{const el=document.querySelector('voice-agent'),pl=el.player,c=new AudioContext(),a=c.createAnalyser(),g=c.createGain();a.fftSize=1024;g.gain.value=0;c.createMediaElementSource(pl).connect(a);a.connect(g);g.connect(c.destination);const b=new Float32Array(1024);
+pl.addEventListener('playing',()=>{const s=__says.at(-1);if(s)s.playing??=Date.now()});setInterval(()=>{const s=__says.at(-1);if(!s)return;a.getFloatTimeDomainData(b);let m=0;for(const x of b)m=Math.max(m,Math.abs(x));if(m>0.01){s.sound??=Date.now();s.last=Date.now()}},5);el.shadowRoot.querySelector('button').click();return c.state}`
+const html = '<!doctype html><meta charset=utf-8><body style="background:#0e0e11;color:#eee"><script>' + PROBE + '</script><voice-agent debug></voice-agent><script type=module src=voice-agent.js></script>'
+const server = Bun.serve({ hostname: '127.0.0.1', port: 0, websocket: v.websocket, async fetch(req, srv) {
   const r = await v.handle(req, srv); if (r === 'upgraded') return undefined as any
-  return r ?? new Response('<!doctype html><meta charset=utf-8><body style="background:#0e0e11;color:#eee"><voice-agent debug></voice-agent><script type=module src=voice-agent.js></script>', { headers: { 'Content-Type': 'text/html' } }) } })
+  return r ?? new Response(html, { headers: { 'Content-Type': 'text/html' } }) } })
 const b = await launch({ timeoutMs: 30000 })
-const page = await b.open('http://127.0.0.1:4101')
-await page.eval(`window.__p=[];const pl=document.querySelector('voice-agent').player;pl.addEventListener('playing',()=>__p.push(Date.now()));pl.addEventListener('pause',()=>__p.push(-Date.now()));document.querySelector('voice-agent').shadowRoot.querySelector('button').click();1`)
-await Bun.sleep(Number(process.argv[2] ?? 60) * 1000)
-const plays: number[] = await page.eval('JSON.stringify(__p)').then(JSON.parse)
-await page.screenshot('docs/img/browser.png')
-console.log('errors', page.errors.slice(0, 3))
-const t0 = log[0]?.t ?? 0
-for (const l of log) if (l.k !== 'ear:draft') console.log(l.t - t0, l.k, (l.v ?? '').slice(0, 50))
-console.log('playing/pause (ms)', plays.map(p => (p < 0 ? '-' : '') + (Math.abs(p) - t0)).join(' '))
-await b.close(); process.exit(0)
+let loud: number[] = [], gaps: [number, number][] = [], says: { t: number; id: number; pre: boolean; stream: boolean; playing?: number; sound?: number; last?: number }[] = [], errors: string[] = []
+try {
+  const page = await b.open('http://127.0.0.1:' + server.port)
+  await page.eval('customElements.whenDefined("voice-agent").then(__arm)')
+  console.log('version', version, '·', turns, 'turns ·', Math.round(seconds), 's')
+  for (let s = 0; s < seconds; s += 20) { await Bun.sleep(Math.min(20, seconds - s) * 1000); console.log(Math.min(Math.round(seconds), s + 20) + ' s,', log.filter(l => l.k === 'mind:said').length, 'lines said') }
+  ;({ loud, says, gaps } = JSON.parse(await page.eval('JSON.stringify({loud:__loud,says:__says,gaps:__gaps})')))
+  if (arg('shot')) await page.screenshot(arg('shot'))
+  errors = page.errors
+} finally { await b.close() }
+
+// Each phrase is found by its place in the recording, counted from the first sound. A turn during which the page got no microphone audio for 300 ms is not a measurement.
+const spans: { from: number; to: number }[] = []
+let due = loud[0] ?? 0
+for (let i = 0; i < turns; i++) {
+  const k = i % PHRASES.length, len = (clips[k]!.length / 2 / RATE + GAP) * 1000
+  const mine = loud.filter(x => x >= due - 1500 && x < due + len - 1500)
+  spans.push({ from: mine[0] ?? due, to: mine.at(-1) ?? due })
+  due += len + (k === PHRASES.length - 1 ? LEAD * 1000 : 0)
+}
+// The signal is the first one after the person really stopped; a line asked for before that moment started too early.
+const rows = spans.slice(0, turns).map((s, i) => {
+  const next = spans[i + 1]?.from ?? Infinity
+  const signal = log.find(l => (l.k === 'ear:end' || l.k === 'ear:final') && l.t >= s.to && l.t < next)
+  const sealed = log.find(l => l.k === 'ear:final' && l.t >= s.to && l.t < next)
+  // A slow line can reach the player during the next utterance. Match its ID, not its playback window.
+  const mine = log.filter(e => e.k === 'mind:saying' && e.t >= s.from && e.t < next).flatMap(e => {
+    const line = says.find(x => e.v.startsWith('#' + x.id + ' '))
+    return line?.sound ? [{ ...line, released: e.t }] : []
+  })
+  const after = mine.find(x => x.released >= s.to)
+  const reply = signal && after && after.released >= signal.t ? after : undefined
+  return { turn: i + 1, pause: PHRASES[i % PHRASES.length]!.includes('slnc'), detect: signal ? signal.t - s.to : null, seal: sealed ? sealed.t - s.to : null,
+    signalToSound: signal && reply ? reply.sound! - signal.t : null, signalToSay: signal && reply ? reply.t - signal.t : null, speechToSound: after ? after.sound! - s.to : null,
+    from: reply ? (reply.pre ? 'page buffer' : reply.stream ? 'stream' : 'whole file') : 'none', early: mine.filter(x => x.released < s.to).length, talkedOver: mine.filter(x => x.sound! < s.to).length, replies: mine.length, stalled: s.from === s.to || gaps.some(g => g[1] > s.from - 1000 && g[0] < s.to + 3000) }
+})
+if (process.argv.includes('--log')) { const t0 = log[0]?.t ?? 0; for (const l of log) if (l.k !== 'ear:draft' && l.k !== 'mind:heard') console.log(l.t - t0, l.k, l.v.slice(0, 90)); console.log(JSON.stringify(says.map(s => ({ ...s, t: s.t - t0, playing: s.playing && s.playing - t0, sound: s.sound && s.sound - t0, last: s.last && s.last - t0 })))); console.log('speech', JSON.stringify(spans.map(s => [s.from - t0, s.to - t0]))) }
+console.table(rows)
+const good = rows.filter(r => !r.stalled)
+console.log('valid turns', good.length, 'of', rows.length)
+const stat = (name: string, x: (number | null)[]) => { const s = x.filter((y): y is number => y !== null).sort((a, b) => a - b); console.log(name.padEnd(38), 'median', s.length ? Math.round((s[(s.length - 1) >> 1]! + s[s.length >> 1]!) / 2) : '-', 'worst', s.at(-1) ?? '-', 'runs', s.length) }
+stat('end of speech -> end-of-turn signal', good.map(r => r.detect))
+stat('end-of-turn signal -> sound', good.map(r => r.signalToSound))
+for (const k of ['page buffer', 'stream', 'whole file']) stat('  from ' + k, good.map(r => r.from === k ? r.signalToSound : null))
+stat('end of speech -> sound', good.map(r => r.speechToSound))
+console.log('no reply', good.filter(r => !r.replies).length, '· started before the person finished', good.reduce((s, r) => s + r.early, 0), '· sounded over their speech', good.reduce((s, r) => s + r.talkedOver, 0), '· model calls', calls, '· lines prepared', log.filter(l => l.k === 'mind:prepared').length, '· said', log.filter(l => l.k === 'mind:said').length, '· errors', log.filter(l => l.k === 'mind:error').map(l => l.v.slice(0, 120)), errors.slice(0, 3))
+if (arg('json')) writeFileSync(arg('json'), JSON.stringify({ version, modelMs, after, rows, spans, says, gaps, log }, null, 1))
+process.exit(0)

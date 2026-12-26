@@ -5,7 +5,7 @@ A voice agent as a [jsx-ai](https://github.com/7flash/jsx-ai) loop. The model is
 ## Install
 
 ```sh
-bun add github:gberlian/voice-jsx-ai
+bun add voice-jsx-ai
 ```
 
 ## The loop
@@ -25,14 +25,14 @@ It answers with tools:
 | Tool | Effect |
 |---|---|
 | `prepare(text, after_silence?)` | a line is written and its voice made; with `after_silence` it speaks by itself after that many seconds of silence |
-| `say(line or text, over?)` | a prepared line, or a new one, is spoken now |
+| `say(line or text, over?)` | select a prepared line or write a new one; use over to interrupt |
 | `drop(line)` | a prepared line is removed |
 | `stop()` | its own voice stops |
 | `remember(note)` | a fact goes to long-term memory |
 | `think(thought)` | reasoning carried to the next calls |
 | `wait(seconds)` | when to look again in silence |
 
-No pause length and no expiry time is fixed in code. Two guards remain: a `say` decided before the person went on is held, and a line speaks by itself only after a call has seen every word heard so far.
+A draft is not a confirmed turn. A new reply written during a draft is held unless explicitly interrupting or acknowledging an interruption. An early end with a question mark can release a fitting answer. After a statement the early signal holds automatic playback until confirmation. Custom ears should send a final event after the early end. The silence timer remains available to ears without early signals.
 
 ## Server
 
