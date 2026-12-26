@@ -141,6 +141,14 @@ const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); re
 /** Words that change the meaning of an answer when they arrive at the end: negation, correction, a new question. */
 const TURNERS = /^(?:не|нет|ни|никогда|лучше|вместо|наоборот|точнее|вернее|стоп|подожди|кто|что|как|почему|где|когда|зачем|сколько|no|not|never|instead|rather|actually|sorry|wait|stop|why|how|what|who|where|when)$/iu
 /** The same words apart from a small recognition change that does not turn the meaning. */
+const OPENERS = /^(?:\u043A\u0442\u043E|\u0447\u0442\u043E|\u0447\u0435\u043C|\u043A\u0430\u043A|\u043A\u0430\u043A\u043E\u0439|\u043A\u0430\u043A\u0430\u044F|\u043A\u0430\u043A\u043E\u0435|\u043A\u0430\u043A\u0438\u0435|\u043F\u043E\u0447\u0435\u043C\u0443|\u0437\u0430\u0447\u0435\u043C|\u0433\u0434\u0435|\u043A\u0443\u0434\u0430|\u043E\u0442\u043A\u0443\u0434\u0430|\u043A\u043E\u0433\u0434\u0430|\u0441\u043A\u043E\u043B\u044C\u043A\u043E|\u043C\u043E\u0436\u043D\u043E|who|what|which|why|how|where|when|is|are|am|do|does|did|can|could|should|would|will|shall|may)$/u
+/** Whether a phrase is a question, also by its wording: some recognizers add the question mark only when the person stops. Used to make a voice early, never to start speaking. */
+export function asking(text: string) {
+  if (ASKED.test(text)) return true
+  const w = words(text.replace(/[\s.\u2026!,-]+$/u, '').split(/[.!?\u2026]+\s+/u).at(-1) ?? '')
+  const first = /^(?:\u0430|\u0438|\u043D\u043E|and|but|so|well)$/u.test(w[0] ?? '') ? w[1] : w[0]
+  return OPENERS.test(first ?? '') || w.some(x => /^(?:\u043B\u0438|\u0440\u0430\u0437\u0432\u0435|\u043D\u0435\u0443\u0436\u0435\u043B\u0438)$/u.test(x))
+}
 function near(had: string[], now: string[]) {
   // A new clause is not a recognition tweak, even without a negation ("a film ... a book instead").
   if (Math.abs(now.length - had.length) > 2) return false
@@ -542,7 +550,7 @@ export class Mind {
   /** How long the voices of prepared lines still wait, ms. In the middle of a statement the rest of it often replaces the reply, so they wait for quiet. A question is answered without that quiet: its reply gets a voice at once. */
   private voiceWait() {
     const settle = this.o.settle ?? SETTLE, now = this.now()
-    if (!this.mic || settle <= LEAD || ASKED.test(this.phrase())) return 0
+    if (!this.mic || settle <= LEAD || asking(this.phrase())) return 0
     // In lasting noise a held reply starts without quiet; its voice is ready by then.
     const most = this.heldAt ? this.heldAt + 2000 + settle - LEAD - now : Infinity
     return Math.min(most, this.sounding ? Infinity : this.loudAt + settle - LEAD - now)

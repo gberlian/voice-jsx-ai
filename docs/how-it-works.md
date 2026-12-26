@@ -59,6 +59,8 @@ A question releases a fitting answer at the first end signal. A statement releas
 
 ![[../src/mind.tsx#LEAD]]
 
+![[../src/mind.tsx#asking]]
+
 ![[../src/mind.tsx#voiceWait]]
 
 ![[../src/mind.tsx#makeVoices]]

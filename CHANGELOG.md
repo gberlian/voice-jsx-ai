@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8
+- Fixes a delay added in 0.2.5: when recognition adds the question mark only at the end of the phrase, the voice of the reply was requested only when it had to start. A phrase worded as a question (Russian and English) now gets its reply voiced at once.
+- Breaking: none.
+
 ## 0.2.7
 - A voice that has not started to arrive after 2.5 s (new option voiceAnswer) is asked for again. The first answer is used and the other request is cancelled. Before, one unanswered request could keep her silent for up to 2 minutes. A voice without stream gets 10 s.
 - After three requests without an answer the line counts as not heard and the agent is told so.

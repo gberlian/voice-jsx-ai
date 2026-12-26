@@ -61,6 +61,15 @@ test('a reply to a question is voiced at once although its call heard only the b
   m.close()
 })
 
+test('a phrase worded as a question is voiced at once, before recognition adds the question mark', async () => {
+  for (const text of ['Я думаю о переезде, стоит ли мне ехать', 'Сегодня был длинный день. Почему я так устаю', 'I am tired. Should I go home now']) {
+    const { m, bought } = agent()
+    m.sound(true); m.hear({ type: 'draft', text }); await m.think()
+    expect(bought).toEqual(['Ответ а'])
+    m.close()
+  }
+})
+
 test('without a microphone level a reply is voiced at once', async () => {
   const { m, bought } = agent()
   m.hear({ type: 'draft', text: HALF }); await m.think()
