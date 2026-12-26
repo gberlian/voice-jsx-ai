@@ -1,3 +1,4 @@
+import { voiceLevel } from './level'
 import { join } from 'node:path'
 import type { CallOptions } from 'jsx-ai'
 import { sqliteStore } from './store'
@@ -21,7 +22,7 @@ export type VoiceServerOptions = {
   mind?: Partial<MindOptions>
 }
 
-type Session = { user: string; mind: Mind; ear?: EarSession; ws?: any; timer?: ReturnType<typeof setTimeout>; bye?: boolean; played(id: number, end: 'done' | 'cut' | 'failed'): void; end(): void }
+type Session = { rate: number; level: ReturnType<typeof voiceLevel>; user: string; mind: Mind; ear?: EarSession; ws?: any; timer?: ReturnType<typeof setTimeout>; bye?: boolean; played(id: number, end: 'done' | 'cut' | 'failed'): void; end(): void }
 
 /** How long a conversation is kept after its socket dropped. */
 const KEEP = 60_000
@@ -47,7 +48,7 @@ export function voiceServer(o: VoiceServerOptions) {
       open(_ws: any) {},
       message(ws: any, raw: string | Uint8Array) {
         const s: Session | undefined = ws.data.s
-        if (typeof raw !== 'string') { s?.ear?.audio(raw); return }
+        if (typeof raw !== 'string') { if (s?.ear) { s.level.audio(raw, s.rate); s.ear.audio(raw) } return }
         let m: any
         try { m = JSON.parse(raw) } catch { return }
         if (m.t === 'hello' && !s) {
@@ -98,9 +99,9 @@ export function voiceServer(o: VoiceServerOptions) {
             on: e => { send({ t: 'mind', e: e.type === 'error' && e.refused ? { ...e, text: 'No answer is available right now. Please try again later.' } : e }); o.mind?.on?.(e); try { o.on?.(e, conversation) } catch {} },
           })
           const sess: Session = {
-            user, mind, ws,
+            user, mind, ws, rate: 16000, level: voiceLevel((v, ago) => mind.sound(v, ago)),
             played(i, end) { if (playing?.id === i) { const p = playing; playing = undefined; p.cut = true; p.end(end) } },
-            end() { clearTimeout(sess.timer); sessions.delete(id); sess.ear?.close(); mind.close(); const p = playing; playing = undefined; if (p) { p.cut = true; p.end('cut') } },
+            end() { clearTimeout(sess.timer); sessions.delete(id); sess.ear?.close(); mind.close(); sess.level.close(); const p = playing; playing = undefined; if (p) { p.cut = true; p.end('cut') } },
           }
           sessions.set(id, sess)
           ws.data.s = sess
@@ -109,14 +110,14 @@ export function voiceServer(o: VoiceServerOptions) {
         }
         else if (!s) return
         else if (m.t === 'bye') s.bye = true
-        else if (m.t === 'mic') { if (o.ear && !s.ear) s.ear = o.ear.open({ rate: Number(m.rate) || 16000, on: e => s.mind.hear(e) }) }
+        else if (m.t === 'mic') { if (o.ear && !s.ear) { s.rate = Number(m.rate) || 16000; s.ear = o.ear.open({ rate: s.rate, on: e => s.mind.hear(e) }) } }
         else if (m.t === 'draft' || m.t === 'final') s.mind.hear({ type: m.t, text: String(m.text ?? '') })
         else if (m.t === 'played') s.played(Number(m.id), m.failed ? 'failed' : m.done ? 'done' : 'cut')
       },
       close(ws: any) {
         const s: Session | undefined = ws.data.s
         if (!s || s.ws !== ws) return
-        s.ws = undefined; s.ear?.close(); s.ear = undefined
+        s.ws = undefined; s.ear?.close(); s.ear = undefined; s.level.close()
         if (s.bye) s.end(); else s.timer = setTimeout(() => s.end(), KEEP)
       },
     },

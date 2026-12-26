@@ -1,6 +1,6 @@
 # Upgrading 0.1.0 to 0.2.0
 
-Set "voice-jsx-ai": "^0.2.3". Nothing else is required.
+Set "voice-jsx-ai": "^0.2.4". Nothing else is required.
 
 | Need | 0.2.0 |
 |---|---|
@@ -10,7 +10,7 @@ Set "voice-jsx-ai": "^0.2.3". Nothing else is required.
 | Filter a line against corrections before it is voiced | vet: text => text or undefined |
 | Drop every prepared line when words change | mind.invalidate() |
 | One reply per turn | oneSayPerInput: true |
-| Speak only confirmed text | forward early hints as drafts and send final on confirmation. In 0.2.3 an end with a question mark can still release a fitting answer early. |
+| Speak only confirmed text | forward early hints as drafts and send final on confirmation. In 0.2.4 an end event can release a fitting answer before confirmation: a question at once, a statement after settle ms of quiet. |
 
 VelenieBot src/loop.ts parts replaced: invalidate() -> mind.invalidate(); the 'Superseded before playback' throws -> Rejected; the corrections filter in decide -> vet; one reply per turn -> oneSayPerInput. Still Velenie's own: methodology rules, path answers, practice mode, the pause hold.
 

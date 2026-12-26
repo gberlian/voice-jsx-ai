@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+- After a statement a prepared reply that still fits starts once the microphone has been quiet for settle ms (new option, default 2600), before or after recognition confirms the phrase. Before, it started at the confirmation, even when the person was already speaking again. Where recognition confirms sooner than settle, statements are answered later than in 0.2.3; a shorter settle answers sooner and interrupts more thinking pauses.
+- A question is still answered at the first end signal, as soon as the microphone is quiet.
+- The page decodes a prepared line ahead of time and skips the silence at its start.
+- A turn that ends while the model is still writing no longer needs a second call when the reply fits.
+- mind.sound(active, ago): a host that runs Mind without voiceServer reports the microphone level. Without it a statement waits for confirmation, as before.
+- Breaking: none.
+
 ## 0.2.3
 - An early end after a statement holds automatic playback for confirmation. A punctuated question can release a fitting reply immediately. A new say during a draft is held unless explicitly interrupting or acknowledging a barge-in. Superseded held lines are discarded.
 - Microphone failure leaves playback connected. A tap can start the original blocked stream; a socket drop after its last chunk no longer marks the line cut.

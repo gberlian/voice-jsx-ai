@@ -168,7 +168,7 @@ export class VoiceAgent extends HTMLElement {
     try { rec?.stop() } catch {}
     this.release()
     void this.ctx?.close().catch(() => {}); this.ctx = undefined
-    this.blocked = false; this.ended = undefined
+    this.blocked = false; this.ended = undefined; this.hush()
     if (this.player.src.startsWith('blob:')) URL.revokeObjectURL(this.player.src)
     this.cache.clear(); this.player.pause(); this.playing = 0
     this.set({ ...OFF, error: this.v.error, items: this.v.items, calls: this.v.calls, system: this.v.system, open: this.v.open })
@@ -194,7 +194,7 @@ export class VoiceAgent extends HTMLElement {
       if (this.textOnly) this.set({ state: 'listening' })
       else void (m.ears === 'audio' ? this.microphone() : (this.release(), this.recognize()))
     }
-    else if (m.t === 'preload') { this.cache.set(m.id, m); for (const k of [...this.cache.keys()].slice(0, -8)) this.cache.delete(k) }
+    else if (m.t === 'preload') { this.cache.set(m.id, m); void this.decode(m); for (const k of [...this.cache.keys()].slice(0, -8)) this.cache.delete(k) }
     else if (m.t === 'discard') this.cache.delete(m.id)
     else if (m.t === 'say') this.play(m)
     else if (m.t === 'stop') this.quiet()
@@ -206,7 +206,7 @@ export class VoiceAgent extends HTMLElement {
     else if (m.t === 'mind') {
       const e = m.e, v = this.v
       this.dispatchEvent(new CustomEvent('voice', { detail: e }))
-      if (e.type === 'heard') { this.set({ heard: e.text }); if (this.playing) this.lower() }
+      if (e.type === 'heard') { this.set({ heard: e.text }); if (this.playing && !e.final) this.lower() }
       else if (e.type === 'thought') this.set({ items: [...v.items, { kind: 'thought' as const, id: 0, text: e.text, state: '' }].slice(-60) })
       else if (e.type === 'prepared') this.set({ items: [...v.items.filter(i => i.kind !== 'line' || i.id !== e.id), { kind: 'line' as const, id: e.id, text: e.text, after: e.after, state: 'ready' }].slice(-60) })
       else if (e.type === 'saying' || e.type === 'said' || e.type === 'dropped') {
@@ -222,7 +222,16 @@ export class VoiceAgent extends HTMLElement {
 
   private ended?: (done: boolean, failed?: boolean) => void
   private blocked = false
-  private cache = new Map<number, { mime: string; audio: string }>()
+  private cache = new Map<number, { mime: string; audio: string; sound?: AudioBuffer }>()
+  private source?: AudioBufferSourceNode
+  // A prepared line is decoded while the person still talks, so speaking it only has to start it.
+  private async decode(m: { audio: string; sound?: AudioBuffer }) {
+    try { m.sound = await this.out?.decodeAudioData(Uint8Array.from(atob(m.audio), c => c.charCodeAt(0)).buffer) } catch {}
+  }
+  private hush() {
+    const s = this.source; this.source = undefined
+    if (s) { s.onended = null; try { s.stop() } catch {} s.disconnect() }
+  }
   private retrySound() {
     const end = this.ended
     if (!this.playing || !end) return
@@ -237,19 +246,28 @@ export class VoiceAgent extends HTMLElement {
   }
   private play(m: { id: number; text: string; mime: string; audio?: string; stream?: boolean; pre?: boolean }) {
     const p = this.player
-    if (m.pre) { const c = this.cache.get(m.id); this.cache.delete(m.id); if (c) { m = { ...m, mime: c.mime, audio: c.audio, stream: false } } }
+    let sound: AudioBuffer | undefined
+    this.hush()
+    if (m.pre) { const c = this.cache.get(m.id); sound = c?.sound; this.cache.delete(m.id); if (c) { m = { ...m, mime: c.mime, audio: c.audio, stream: false } } }
     this.feed = undefined; this.blocked = false; this.playing = m.id
     clearTimeout(this.duck); this.level(1, 0); void this.out?.resume().catch(() => {})
-    this.set({ state: 'speaking', said: m.text, heard: '' })
     const end = this.ended = (done: boolean, failed = false) => {
       if (this.playing !== m.id) return
       this.playing = 0; this.ended = undefined; this.feed = undefined; this.blocked = false
-      p.onended = p.onerror = null
+      p.onended = p.onerror = null; this.hush()
       if (p.src.startsWith('blob:')) URL.revokeObjectURL(p.src)
       if (failed) this.set({ error: 'Sound could not be played' })
       this.send({ t: 'played', id: m.id, done, failed })
       if (this.ws) this.set({ state: 'listening' })
     }
+    const show = () => this.set({ state: 'speaking', said: m.text, heard: '' })
+    // A suspended context means the browser blocks sound: the audio element below then asks for the tap.
+    if (sound && this.gain && this.out?.state === 'running') {
+      const s = this.source = this.out.createBufferSource()
+      s.buffer = sound; s.connect(this.gain); s.onended = () => end(true); s.start(0, onset(sound))
+      return show()
+    }
+    show()
     p.onended = () => end(true); p.onerror = () => end(false, true)
     if (m.stream) { if (this.streamIn(m, p, end)) this.retrySound(); return }
     p.src = 'data:' + m.mime + ';base64,' + m.audio
@@ -300,21 +318,23 @@ export class VoiceAgent extends HTMLElement {
     this.level(0.3, 250); clearTimeout(this.duck)
     this.duck = setTimeout(() => { if (this.playing === id) this.level(1, 400) }, 1200)
   }
-  // iOS ignores the volume of an audio element, so there the voice goes through a gain node made inside the starting tap.
+  // Decoded lines play through a gain node made inside the starting tap. iOS ignores the volume of an audio element, so there the element goes through it too.
+  private routed = false
   private output() {
     const p = this.player
     p.volume = 0.5; const settable = p.volume === 0.5; p.volume = 1
-    if (settable || this.out) { void this.out?.resume().catch(() => {}); return }
+    if (this.out) { void this.out?.resume().catch(() => {}); return }
     try {
       const AC = window.AudioContext || (window as any).webkitAudioContext
       const out = new AC(), g = out.createGain()
-      out.createMediaElementSource(p).connect(g); g.connect(out.destination)
+      if (!settable) { out.createMediaElementSource(p).connect(g); this.routed = true }
+      g.connect(out.destination)
       this.out = out; this.gain = g; void out.resume().catch(() => {})
     } catch {}
   }
   private level(v: number, ms: number) {
     const g = this.gain, out = this.out
-    if (g && out) { const t = out.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(v, t + ms / 1000 + 0.001); return }
+    if (g && out) { const t = out.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(v, t + ms / 1000 + 0.001); if (this.routed) return }
     clearInterval(this.fader)
     const p = this.player, from = p.volume, t0 = Date.now()
     if (!ms) { p.volume = v; return }
@@ -393,6 +413,14 @@ export class VoiceAgent extends HTMLElement {
     rec.onend = () => { if (this.rec === rec) try { rec.start() } catch {} }
     try { rec.start(); this.set({ state: 'listening' }) } catch { this.micFailure('The microphone is not available') }
   }
+}
+
+/** Where the voice begins, in seconds: synthesized lines start with some silence. */
+function onset(b: AudioBuffer) {
+  const x = b.getChannelData(0)
+  let i = 0
+  while (i < x.length && Math.abs(x[i]!) <= 0.004) i++
+  return i === x.length ? 0 : Math.max(0, i / b.sampleRate - 0.01)
 }
 
 /** Says why the microphone did not start, so the person knows what to do. */

@@ -29,7 +29,17 @@ Added when the host gives tools:
 
 ![[../src/mind.tsx#hear]]
 
-The early signal can release a fitting answer to a question. After a statement confirmation takes priority over the timer.
+A question releases a fitting answer at the first end signal. A statement releases it after real quiet in the microphone.
+
+![[../src/level.ts#voiceLevel]]
+
+![[../src/mind.tsx#SETTLE]]
+
+![[../src/mind.tsx#sound]]
+
+![[../src/mind.tsx#wait]]
+
+![[../src/mind.tsx#hold]]
 
 ![[../src/mind.tsx#ASKED]]
 
@@ -97,6 +107,10 @@ No call is made after a lasting refusal until the person finishes another phrase
 ## Browser playback
 
 ![[../src/element.tsx#got]]
+
+![[../src/element.tsx#decode]]
+
+![[../src/element.tsx#play]]
 
 ![[../src/element.tsx#micFailure]]
 

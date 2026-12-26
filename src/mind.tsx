@@ -65,6 +65,8 @@ export type MindOptions = {
   bargeWords?: number
   /** After a heard word, how long to wait for more words before the call, ms (default 0: at once); each new word starts the wait again. */
   gather?: number | (() => number)
+  /** After a statement, how long the microphone must be quiet before a prepared reply starts, ms (default 2600). Shorter answers sooner and interrupts more thinking pauses. Questions do not wait; without sound() nothing does. */
+  settle?: number
   /** New words a draft needs before it calls the model (default 3); a finished phrase calls at once. */
   minWords?: number
   /** Allow only one model say per accepted input (or at startup). Scheduled prepared lines still play. Default false. */
@@ -91,7 +93,7 @@ const RULES = `You are in a live voice conversation, and you are not asked once 
 
 You act only through tools; call several at once when needed.
 - While the person is talking, prepare the line you would say if they stopped here. Its voice is made at once, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
-- You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call.
+- You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call. A line written before their last words fits only if it answers what they want now: when they went on, asked something or changed their mind, drop it and say a new one.
 - Do not speak in the middle of their phrase unless it matters; then use say with over=true.
 - If they talk over your voice and want the turn, call stop.
 - When the person asked you to lead something (a meditation, a breathing practice, a story, an exercise), their silence means they are following you, not that you should wait for them. After each of your lines prepare the next one with after_silence set to the pause the practice needs (a few seconds; longer for a breath or a silence you announced), and keep going line after line until they speak to you or ask you to stop. If they say a few words and trail off, give them a few seconds, then go on with what you lead. Do not ask them to continue and do not fall back to waiting.
@@ -136,6 +138,15 @@ const secs = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + ' s'
 const clock = (ms: number) => { const s = Math.floor(Math.max(0, ms) / 1000); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
 /** Words that change the meaning of an answer when they arrive at the end: negation, correction, a new question. */
 const TURNERS = /^(?:не|нет|ни|никогда|лучше|вместо|наоборот|точнее|вернее|стоп|подожди|кто|что|как|почему|где|когда|зачем|сколько|no|not|never|instead|rather|actually|sorry|wait|stop|why|how|what|who|where|when)$/iu
+/** The same words apart from a small recognition change that does not turn the meaning. */
+function near(had: string[], now: string[]) {
+  // A new clause is not a recognition tweak, even without a negation ("a film ... a book instead").
+  if (Math.abs(now.length - had.length) > 2) return false
+  const added = now.filter(w => !had.includes(w))
+  return added.length <= 2 && added.length < now.length && !added.some(w => TURNERS.test(w))
+}
+/** Quiet in the microphone after a statement before a prepared reply starts, ms. */
+export const SETTLE = 2600
 /** A phrase that ends as a question. */
 const ASKED = /[?？؟][\s"'»”)]*$/u
 const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
@@ -182,6 +193,18 @@ export class Mind {
   private busy = false
   private again = false
   private closed = false
+  // A voice is sounding in the microphone now; a reply that is due waits for it.
+  private sounding = false
+  private owed?: ReturnType<typeof setTimeout>
+  private heldAt = 0
+  // The host reports the microphone level through sound().
+  private mic = false
+  private loudAt = -Infinity
+  // Recognition has signalled the end of the current words.
+  private ended = false
+  private early?: { who: 'person'; text: string; at: number }
+  // The person finished a question and no answer to it has started yet.
+  private asked = false
   private folding = false
   private timer?: ReturnType<typeof setTimeout>
   private watch?: ReturnType<typeof setTimeout>
@@ -205,18 +228,67 @@ export class Mind {
   }
 
   close() {
+    if (this.early) this.log('person', this.early.text, false, this.early.at)
     this.closed = true
-    clearTimeout(this.timer); clearTimeout(this.fuse)
+    clearTimeout(this.timer); clearTimeout(this.fuse); this.unowe()
     for (const l of this.lines) l.cancel()
     if (this.speaking) this.o.mouth.stop()
+  }
+
+  /** Whether a voice is sounding in the microphone right now, by loudness. Recognition reports speech later, so a due reply waits for real quiet. */
+  sound(active: boolean, ago = 240) {
+    if (this.closed || (this.mic && active === this.sounding)) return
+    this.mic = true; this.sounding = active
+    // The end of a voice is reported ago ms after it.
+    this.loudAt = Math.max(this.loudAt, this.now() - (active ? 0 : ago))
+    if (this.owed) this.hold()
+    this.arm()
+  }
+
+  /** How long a due reply still waits, ms: for quiet in the microphone, and after a statement for settle ms of it. Without a microphone level: not at all. */
+  private wait() {
+    if (!this.mic) return 0
+    if (this.sounding) return Infinity
+    return this.asked ? 0 : Math.max(0, this.loudAt + (this.o.settle ?? SETTLE) - this.now())
+  }
+
+  /** Keeps a due reply until wait() is over, at most 2 s longer than planned: noise must not leave a question unanswered. */
+  private hold() {
+    clearTimeout(this.owed)
+    this.heldAt ||= this.now()
+    const most = this.heldAt + 2000 + (this.asked ? 0 : this.o.settle ?? SETTLE) - this.now()
+    this.owed = setTimeout(() => {
+      this.unowe(); this.sounding = false; this.loudAt = -Infinity
+      if (!this.endTurn()) this.listen(true)
+      this.arm()
+    }, Math.max(0, Math.min(this.wait(), most)))
+  }
+  private unowe() { clearTimeout(this.owed); this.owed = undefined; this.heldAt = 0 }
+
+  // The final text of a phrase that was answered before its confirmation.
+  private confirm() {
+    const t = this.early
+    if (!t) return
+    this.early = undefined; this.log('person', t.text, false, t.at); this.fold()
   }
 
   /** What recognition hears. */
   hear(e: EarEvent) {
     const t = this.now()
     if (e.type === 'closed') return this.emit({ type: 'error', text: e.reason })
-    if (e.type === 'speech') { this.heardAt = t; if (this.speaking && t - this.endAt < 1500) this.o.mouth.stop(); return this.arm() }
+    if (e.type === 'speech') { this.heardAt = t; this.asked = this.ended = false; if (this.mic) this.loudAt = Math.max(this.loudAt, t); if (this.owed) this.hold(); if (this.speaking && t - this.endAt < 1500) this.o.mouth.stop(); return this.arm() }
     const text = e.text.trim()
+    if (this.early && text) {
+      const turn = this.early, had = words(turn.text), now = words(text)
+      if (near(had, now)) {
+        if (e.type === 'final') { turn.text = text; this.confirm(); this.emit({ type: 'heard', text, final: true }) }
+        return
+      }
+      // The same phrase goes on after all: it is open again.
+      if (now.length > had.length && had.filter(w => now.includes(w)).length / had.length >= 0.6) {
+        this.turns = this.turns.filter(x => x !== turn); this.sealed -= had.length; this.early = undefined
+      } else this.confirm()
+    }
     const input = voiceInput(text, e.type === 'final', this.o.bargeWords)
     if (!text || input === 'ignore' || this.echo(text) || (this.o.mainSpeaker && !this.o.mainSpeaker(text, e.type === 'final'))) {
       if (e.type === 'final' && this.open) { this.open = ''; this.arm(); this.listen(true) }
@@ -234,8 +306,9 @@ export class Mind {
       this.open = ''; this.sealed += words(text).length; this.phrases++
       this.turns.push({ who: 'person', text, at: t }); this.log('person', text, false, t); this.fold()
     }
+    this.ended = e.type !== 'draft'; this.asked = this.ended && ASKED.test(text)
     // A final with the words of its draft is not new sound: the silence keeps counting.
-    if (!same) { this.version++; this.heardAt = t }
+    if (!same) { this.version++; this.heardAt = t; this.unowe() }
     this.rounds = 0
     // Talked over: a phrase of bargeWords words (or a finished one of two) takes the turn, and her voice fades out.
     if (this.speaking && !same && input === 'interrupt') {
@@ -247,14 +320,14 @@ export class Mind {
     if (!same || e.type === 'final') this.emit({ type: 'heard', text, final: e.type === 'final' })
     this.arm()
     if (e.type === 'end') {
-      if (!this.awaitingFinal && this.endTurn()) return
+      if ((!this.awaitingFinal || this.mic) && this.endTurn()) return
       if (!this.fitting()) this.listen(true)
       return
     }
     this.listen(e.type === 'final')
     if (e.type === 'final') {
       this.endTurn()
-      if (this.onEnd) this.drop(this.onEnd)
+      if (this.onEnd && !this.owed) this.drop(this.onEnd)
     }
   }
 
@@ -262,15 +335,7 @@ export class Mind {
   private current() { return words(this.open || [...this.turns].reverse().find(t => t.who === 'person')?.text || '') }
 
   /** A prepared answer fits when the words added since the call saw it do not change the meaning: no negation, correction or new question. */
-  private fits(l: Line) {
-    if (!l.saw) return false
-    const now = this.current()
-    // A new clause is not a recognition tweak. Recheck it even without a negation ("a film ... a book instead").
-    if (!l.saw.length || Math.abs(now.length - l.saw.length) > 2) return false
-    const had = new Set(l.saw)
-    const added = now.filter(w => !had.has(w))
-    return added.length <= 2 && added.length < now.length && !added.some(w => TURNERS.test(w))
-  }
+  private fits(l: Line) { return !!l.saw?.length && near(l.saw, this.current()) }
 
   /** The newest prepared answer that fits and could start now. */
   private fitting() {
@@ -282,6 +347,13 @@ export class Mind {
   private endTurn() {
     const l = this.fitting()
     if (!l) return false
+    if (this.wait() > 0) { this.hold(); return true }
+    // Answered before recognition confirmed the phrase: it is finished now, and the confirmation only corrects its text.
+    if (this.open) {
+      this.early = { who: 'person', text: this.open, at: this.now() }
+      this.turns.push(this.early); this.sealed += words(this.open).length; this.phrases++
+      this.open = ''; this.awaitingFinal = false
+    }
     this.endAt = this.now(); this.say(l); return true
   }
 
@@ -298,7 +370,7 @@ export class Mind {
     const version = this.version, input = this.inputVersion, at = this.now(), phrase = this.phrases
     this.lastCall = at; this.calledWords = this.sealed + words(this.open).length
     this.emit({ type: 'thinking' })
-    const moment = this.scene(), saw = this.current()
+    const moment = this.scene(), saw = this.current(), over = this.ended
     // The instructions changed since the last call: the new text is announced and used from this call on.
     const system = this.system()
     if (system !== this.shown) { this.shown = system; this.emit({ type: 'system', text: system }) }
@@ -316,6 +388,9 @@ export class Mind {
     if (!calls.length && res.text?.trim()) this.note(res.text.trim())
     for (const c of calls) this.act(c.name, c.args ?? {}, fresh, input)
     for (const l of this.lines) if (l.state === 'ready') { l.seen = version; l.saw = saw }
+    // The turn is over. An answer the call kept, or wrote before the turn ended, starts now if it still fits: only the quiet is left to wait for.
+    const kept = this.ended && (this.asked || this.mic) ? this.fitting() : undefined
+    if (kept && (!over || !fresh || kept.at < at || kept === this.onEnd) && this.endTurn()) this.again = false
     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
     this.arm()
   }
@@ -337,7 +412,7 @@ export class Mind {
   /** Speaks the prepared line whose silence has come. */
   release() {
     const l = this.due()
-    if (!l || this.now() - this.quietSince() < l.after! * 1000) return false
+    if (this.wait() > 0 || !l || this.now() - this.quietSince() < l.after! * 1000) return false
     this.say(l)
     return true
   }
@@ -364,7 +439,8 @@ export class Mind {
     if (!kept.length) L.push('(none)')
     for (const l of kept) L.push('#' + l.id + ' “' + l.text + '” · ' + (l.state === 'queued' ? 'about to be spoken'
       : 'prepared ' + secs(now - l.at) + ' ago · ' + (this.heard() - l.mark) + ' words heard since · '
-        + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')))
+        + (l.after === undefined ? 'waits for your say' : 'speaks by itself after ' + l.after + ' s of silence')
+        + (l.saw?.length && !this.fits(l) ? ' · written when they had only said “' + l.saw.join(' ') + '”' : '')))
     if (this.results.length) L.push('', 'Results of your tools:', ...this.results.map(r => '- ' + r.name + ' ' + r.args + ' · ' + (r.text === undefined ? 'still running' : 'came ' + secs(now - r.at) + ' ago: ' + r.text.slice(0, 400))))
     if (this.thoughts.length) L.push('', 'Your recent thoughts:', ...this.thoughts.map(t => '- ' + t))
     return L.join(NL)
@@ -409,6 +485,13 @@ export class Mind {
       const l = a.line != null ? ready() : this.prepare(String(a.text ?? ''))
       if (!l) return
       if (!fresh && !a.over) { this.again = true; return this.emit({ type: 'held', id: l.id, text: l.text }) }
+      // The person may only be pausing, or has started again and recognition has not said so yet.
+      if (this.wait() > 0 && !a.over && this.current().length) {
+        if (this.onEnd && this.onEnd !== l) this.drop(this.onEnd)
+        this.onEnd = l; this.hold()
+        this.emit({ type: 'held', id: l.id, text: l.text })
+        return
+      }
       // A new line written while words are still coming is a candidate, not permission to interrupt.
       // Explicitly selecting a prepared line by number remains supported for draft-only ears.
       if (this.open && !a.over && (this.awaitingFinal || (a.line == null && this.interruptedAt !== this.version))) {
@@ -469,7 +552,7 @@ export class Mind {
 
   private say(l: Line, input = this.inputVersion) {
     if (this.onEnd && this.onEnd !== l) this.drop(this.onEnd)
-    this.onEnd = undefined
+    this.onEnd = undefined; this.asked = this.ended = false
     this.answeredInput = Math.max(this.answeredInput, input)
     l.state = 'queued'; this.queue.push(l); void this.pump()
   }
@@ -507,10 +590,10 @@ export class Mind {
   }
   private arm() {
     clearTimeout(this.fuse)
-    if (this.closed || this.o.auto === false) return
+    if (this.closed || this.sounding || this.o.auto === false) return
     const l = this.due()
     if (!l) return
-    this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(0, this.quietSince() + l.after! * 1000 - this.now()) + 5)
+    this.fuse = setTimeout(() => { if (!this.release()) this.arm() }, Math.max(this.wait(), this.quietSince() + l.after! * 1000 - this.now()) + 5)
   }
 
   private log(who: 'person' | 'agent', text: string, cut: boolean, at: number) {

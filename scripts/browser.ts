@@ -12,7 +12,7 @@ const { voiceServer } = await import(join(root, 'src/server.ts'))
 const { fishVoice } = await import(join(root, 'src/fish.ts'))
 
 // The speech: phrases read by the system voice, 7 s apart; [[slnc]] is a thinking pause inside a phrase.
-const PHRASES = [
+const SPEECH = [
   'Я думаю переехать в другой город, но не уверен.',
   'Расскажи мне что-нибудь хорошее про осень.',
   'Как ты думаешь, стоит ли мне учить новый язык?',
@@ -24,6 +24,34 @@ const PHRASES = [
   'Почему по утрам так трудно вставать?',
   'Знаешь, я давно мечтаю о море, [[slnc 900]] но всё время откладываю поездку.',
 ]
+// Finished-sounding statements that go on after a pause: the hardest case for turn detection.
+const PAUSES = [
+  'Сегодня я наконец закончил большой проект. [[slnc 700]] Но радости почему-то нет.',
+  'Мы с женой решили поехать в горы. [[slnc 900]] Правда, она боится высоты.',
+  'Вчера я встретил старого друга. [[slnc 1000]] Мы не виделись десять лет.',
+  'Я купил новую гитару. [[slnc 1100]] Теперь учусь играть по вечерам.',
+  'Моя дочь пошла в первый класс. [[slnc 1200]] Я волнуюсь больше неё.',
+  'Наш сосед опять шумел всю ночь. [[slnc 1300]] Я почти не спал.',
+  'Я записался на курсы рисования. [[slnc 1400]] Первое занятие в субботу.',
+  'Мама приедет к нам на неделю. [[slnc 1600]] Надо подготовить комнату.',
+  'Я перестал пить кофе по утрам. [[slnc 1800]] Голова болит уже три дня.',
+  'Мне предложили другую работу. [[slnc 2000]] Я пока ничего не ответил.',
+]
+// Written after the 1.8 s rule was chosen from the sets above, to test it on speech it was not fitted to.
+const FRESH = [
+  'Я вчера посмотрел один старый фильм. [[slnc 800]] Он оказался очень грустным.',
+  'Мне нужно решить, что делать с машиной, [[slnc 950]] потому что она снова сломалась.',
+  'Мы переехали в новую квартиру. [[slnc 1050]] Соседи здесь очень тихие.',
+  'Я пытаюсь вспомнить, как называлась [[slnc 1150]] та маленькая гостиница у озера.',
+  'Сын вчера сдал последний экзамен. [[slnc 1250]] Теперь мы ждём результатов.',
+  'Осенью я собираюсь поехать [[slnc 1350]] к родителям на пару недель.',
+  'Я начал бегать по вечерам. [[slnc 1500]] Пока получается через день.',
+  'Мой начальник сегодня сказал, что [[slnc 1700]] нам придётся всё переделать.',
+  'Кошка опять разбудила меня ночью. [[slnc 1900]] Наверное, ей скучно.',
+  'Я давно не был в театре. [[slnc 2200]] Билеты сейчас дорогие.',
+]
+const PHRASES = arg('set') === 'pauses' ? PAUSES : arg('set') === 'fresh' ? FRESH : SPEECH
+const settle = Number((await import(join(root, 'src/mind.tsx'))).SETTLE ?? 0)
 const REPLIES = ['Понимаю тебя, расскажи подробнее.', 'Хороший вопрос, давай подумаем вместе.', 'Слышу, это правда непросто.', 'Мне интересно, что было дальше.', 'Давай начнём с самого простого.', 'А чего тебе хочется больше всего?', 'Попробуй прислушаться к себе.']
 const RATE = 16000, LEAD = 3, GAP = 7
 const dir = join(process.env.HOME!, '.cache/voice-jsx-ai-bench/speech')
@@ -92,8 +120,8 @@ const v = voiceServer({
 // In the page: when speech leaves the microphone, when a line is asked for, and when the player really makes a sound.
 const PROBE = `window.__loud=[];window.__gaps=[];let last=0;window.__says=[];const S=WebSocket;window.WebSocket=class extends S{constructor(...a){super(...a);this.addEventListener('message',e=>{if(typeof e.data!=='string')return;const m=JSON.parse(e.data);if(m.t==='say')__says.push({t:Date.now(),id:m.id,pre:!!m.pre,stream:!!m.stream})})}
 send(d){if(typeof d!=='string'){const now=Date.now();if(last&&now-last>300)__gaps.push([last,now]);last=now;const x=new Int16Array(d.buffer??d);let q=0;for(const s of x)q+=s*s;if(Math.sqrt(q/x.length)>250)__loud.push(Date.now())}super.send(d)}};
-window.__arm=()=>{const el=document.querySelector('voice-agent'),pl=el.player,c=new AudioContext(),a=c.createAnalyser(),g=c.createGain();a.fftSize=1024;g.gain.value=0;c.createMediaElementSource(pl).connect(a);a.connect(g);g.connect(c.destination);const b=new Float32Array(1024);
-pl.addEventListener('playing',()=>{const s=__says.at(-1);if(s)s.playing??=Date.now()});setInterval(()=>{const s=__says.at(-1);if(!s)return;a.getFloatTimeDomainData(b);let m=0;for(const x of b)m=Math.max(m,Math.abs(x));if(m>0.01){s.sound??=Date.now();s.last=Date.now()}},5);el.shadowRoot.querySelector('button').click();return c.state}`
+window.__arm=()=>{const el=document.querySelector('voice-agent'),pl=el.player,c=new AudioContext(),a=c.createAnalyser(),g=c.createGain();a.fftSize=1024;g.gain.value=0;c.createMediaElementSource(pl).connect(a);a.connect(g);g.connect(c.destination);const an=[a],b=new Float32Array(1024);
+pl.addEventListener('playing',()=>{const s=__says.at(-1);if(s)s.playing??=Date.now()});setInterval(()=>{const s=__says.at(-1);if(!s)return;let m=0;for(const n of an){n.getFloatTimeDomainData(b);for(const x of b)m=Math.max(m,Math.abs(x))}if(m>0.01){s.sound??=Date.now();s.last=Date.now()}},5);el.shadowRoot.querySelector('button').click();if(el.gain&&el.out){const n=el.out.createAnalyser();n.fftSize=1024;el.gain.connect(n);an.push(n)}return c.state}`
 const html = '<!doctype html><meta charset=utf-8><body style="background:#0e0e11;color:#eee"><script>' + PROBE + '</script><voice-agent debug></voice-agent><script type=module src=voice-agent.js></script>'
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, websocket: v.websocket, async fetch(req, srv) {
   const r = await v.handle(req, srv); if (r === 'upgraded') return undefined as any
@@ -131,7 +159,11 @@ const rows = spans.slice(0, turns).map((s, i) => {
   })
   const after = mine.find(x => x.released >= s.to)
   const reply = signal && after && after.released >= signal.t ? after : undefined
-  return { turn: i + 1, pause: PHRASES[i % PHRASES.length]!.includes('slnc'), detect: signal ? signal.t - s.to : null, seal: sealed ? sealed.t - s.to : null,
+  // The turn is recognised at the first signal after a question and at the confirmation after a statement; a version with the quiet rule: at either signal once the microphone was quiet for that long.
+  const rec = signal && /[?？؟][\s"'»”)]*$/u.test(signal.v) ? signal : settle && signal ? { t: Math.max(signal.t, s.to + settle) } : sealed
+  const ready = !!rec && !!after && after.released >= rec.t - 60 && log.some(l => l.k === 'mind:prepared' && l.t <= rec.t && l.v.startsWith('#' + after.id + ' '))
+  const atOnce = ready && after!.released - rec!.t <= 50
+  return { ready, atOnce, recToSound: ready ? after!.sound! - rec!.t : null, turn: i + 1, pause: PHRASES[i % PHRASES.length]!.includes('slnc'), detect: signal ? signal.t - s.to : null, seal: sealed ? sealed.t - s.to : null,
     signalToSound: signal && reply ? reply.sound! - signal.t : null, signalToSay: signal && reply ? reply.t - signal.t : null, speechToSound: after ? after.sound! - s.to : null,
     from: reply ? (reply.pre ? 'page buffer' : reply.stream ? 'stream' : 'whole file') : 'none', early: mine.filter(x => x.released < s.to).length, talkedOver: mine.filter(x => x.sound! < s.to).length, replies: mine.length, stalled: s.from === s.to || gaps.some(g => g[1] > s.from - 1000 && g[0] < s.to + 3000) }
 })
@@ -144,6 +176,9 @@ stat('end of speech -> end-of-turn signal', good.map(r => r.detect))
 stat('end-of-turn signal -> sound', good.map(r => r.signalToSound))
 for (const k of ['page buffer', 'stream', 'whole file']) stat('  from ' + k, good.map(r => r.from === k ? r.signalToSound : null))
 stat('end of speech -> sound', good.map(r => r.speechToSound))
+stat('turn recognised -> sound, reply ready', good.map(r => r.recToSound))
+stat('  of these, released at once', good.map(r => r.atOnce ? r.recToSound : null))
+stat('end of speech -> confirmation', good.map(r => r.seal))
 console.log('no reply', good.filter(r => !r.replies).length, '· started before the person finished', good.reduce((s, r) => s + r.early, 0), '· sounded over their speech', good.reduce((s, r) => s + r.talkedOver, 0), '· model calls', calls, '· lines prepared', log.filter(l => l.k === 'mind:prepared').length, '· said', log.filter(l => l.k === 'mind:said').length, '· errors', log.filter(l => l.k === 'mind:error').map(l => l.v.slice(0, 120)), errors.slice(0, 3))
 if (arg('json')) writeFileSync(arg('json'), JSON.stringify({ version, modelMs, after, rows, spans, says, gaps, log }, null, 1))
 process.exit(0)

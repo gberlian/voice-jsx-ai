@@ -1,6 +1,37 @@
 # Voice measurements · 26 December 2026
 
-## Real Chrome and Fish, scripted answers
+## 0.2.4 against 0.2.3: real Chrome and Fish, scripted answers
+
+Three sets of ten Russian utterances per version; 23 of the 30 contain a thinking pause of up to 2.2 s.
+
+| Milliseconds: median / worst (samples) | 0.2.3 | 0.2.4 |
+|---|---:|---:|
+| Turns where she started before the person finished | 13/28 | 0/30 |
+| Turn recognised → first sound, reply ready | 134 / 1108 (28) | 29 / 415 (30) |
+| Last loud frame → first sound, statements | 1926 / 3607 (25) | 2626 / 3371 (27) |
+| Last loud frame → first sound, questions | 1157 / 1561 (3) | 952 / 1081 (3) |
+| Last loud frame → Fish confirmation | 1462 / 3509 (28) | 1445 / 3514 (30) |
+
+- The turn counts as recognised at different moments. 0.2.3: at the Fish confirmation of a statement. 0.2.4: when the microphone has been quiet for 2600 ms, or at the first Fish signal if that comes later. Both: at the first signal after a question. Compare total waiting time in the last-loud-frame rows.
+- All 27 statements in 0.2.4 started under 100 ms; the three questions took 138, 373 and 415 ms. In each, three words had come since the model last read the question, so the prepared reply did not count as fitting until the model call already running kept it.
+- Same harness and 800 ms scripted model as below. The 0.2.4 rows are the final code, run after the 0.2.3 runs, not alternating with them. Load average 3.3 to 12.5. Two 0.2.3 turns with microphone gaps are excluded.
+
+The quiet wait after a statement, replayed offline over 60 recorded turns, 46 with a pause:
+
+| settle, ms | Started too early | Last loud frame → start, median |
+|---:|---:|---:|
+| 1800 | 3/46 | 1805 |
+| 2200 | 1/46 | 2202 |
+| 2600 (default) | 0/46 | 2602 |
+| 3000 | 0/46 | 3002 |
+
+Pauses longer than 2.2 s were not tested.
+
+## 0.2.4 with the real model, simulated speech and time
+
+One run of the two conversations described below, gpt-6-luna through the ChatGPT login: 10 calls, no timeouts, median 14.8 s, worst 26.6 s. All 6 requests got a relevant answer; noise and the other speaker got none; no pause was interrupted; name, date, place and month were recalled. 6 of 11 voiced lines were played (55%). One run does not separate the package from the model's variation.
+
+## Earlier builds: real Chrome and Fish, scripted answers
 
 Two rounds of ten Russian utterances per build. Each round ran the pause candidate, npm 0.2.2 and npm 0.1.0 on the same Mac. The candidate added the question/statement distinction; the later timer, held-answer, correction and browser fixes were **not** in these timings. A fresh final-build run with a fast live model is still needed.
 
@@ -16,7 +47,7 @@ Two rounds of ten Russian utterances per build. Each round ran the pause candida
 - The reference is the first eager or confirmed signal after speech, including for 0.1.0 which treated eager signals as drafts. Two 0.2.2 replies began before that signal; they count in total latency only. Each playback is paired with the server release by line number. One candidate reply started 7.387 seconds after speech, overlapping the next recording, not a second reply to it. Early starts count release decisions, not a previous reply still playing.
 - Only 3/9 and 2/4 immediately released, preloaded lines beat 100 ms. Release to page command took a median 2 ms on 0.2.2 and 3 ms on the candidate across paired samples; from command to sound took 183 and 225 ms. Browser scheduling, buffering and silence in the audio are included. Waiting for confirmation also adds time: Fish confirmation followed speech by a median 3188 ms on the candidate. The machine was heavily loaded; separate network runs are not a controlled speed comparison. The older two server-only outliers lack traces; these runs cannot establish their exact causes.
 
-## Real model, simulated speech and time
+## Earlier builds: real model, simulated speech and time
 
 Two scripted languages, four synthetic inputs each. Same jsx-ai 0.24.1 and ChatGPT login, gpt-6-luna, manual model opportunities during a draft and after an unanswered final. No real voices, automatic silence loop or per-token API bill. A host label, not acoustic identification, marks the second speaker. The candidate included the timer and draft holds. The stale-number fix came **after** this test.
 
@@ -46,7 +77,7 @@ On a Mac with Bun, Chrome, the installed browser skill, Milena and ffmpeg:
 
 ```sh
 bun scripts/browser-faults.ts
-# Uses the configured Fish proxy. Add --root /path/to/installed/voice-jsx-ai for another version.
+# Uses the configured Fish proxy. Sentence sets: --set speech, pauses or fresh. Add --root /path/to/installed/voice-jsx-ai for another version.
 bun scripts/browser.ts --turns 10 --json /tmp/voice-times.json
 # Defaults to a stub. --live requires the approved ChatGPT login and Codex runtime alongside jsx-ai.
 bun scripts/talk.ts

@@ -33,9 +33,15 @@ async function llm(tree: any) {
   usage.push(null)
   console.log(version, 'call', i + 1, fold ? 'memory' : 'conversation')
   const draft = prompt.messages.at(-1).content.includes('unfinished')
-  const r = live ? await callLLM(tree, { runtime: 'codex', model: 'gpt-6-luna', timeoutMs: 90_000,
+  let r: any
+  try { r = live ? await callLLM(tree, { runtime: 'codex', model: 'gpt-6-luna', timeoutMs: 90_000,
     codex: { auth: 'chatgpt', workingDirectory: cwd, sandboxMode: 'read-only', modelReasoningEffort: 'low' } }) :
     { text: '', toolCalls: [{ name: draft ? 'prepare' : 'say', args: { text: 'Line ' + String.fromCharCode(65 + i), after_silence: 3 } }] }
+  } catch (e: any) {
+    if (e?.code !== 'REQUEST_TIMEOUT') throw e
+    console.log('call', i + 1, 'timed out'); usage[i] = { ms: Math.round(performance.now() - t), fold, timeout: true }
+    return { text: '', toolCalls: [] }
+  }
   usage[i] = { ms: Math.round(performance.now() - t), fold, ...r.usage }
   return r
 }
