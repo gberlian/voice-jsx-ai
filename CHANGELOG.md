@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+- In the middle of a statement the voice of a prepared reply is made only after settle - 1600 ms of quiet in the microphone (1 s by default), and only if the reply still fits. A reply the person talks past costs no speech. A reply to a question is voiced at once, as before.
+- New event voiced: the voice of a line is being made. prepared now means only that the line is written, and Mouth.preload is called when its voice is started.
+- Without a microphone level, or with settle of 1600 or less, every line is voiced at once, as before.
+- Breaking: none.
+
 ## 0.2.4
 - After a statement a prepared reply that still fits starts once the microphone has been quiet for settle ms (new option, default 2600), before or after recognition confirms the phrase. Before, it started at the confirmation, even when the person was already speaking again. Where recognition confirms sooner than settle, statements are answered later than in 0.2.3; a shorter settle answers sooner and interrupts more thinking pauses.
 - A question is still answered at the first end signal, as soon as the microphone is quiet.

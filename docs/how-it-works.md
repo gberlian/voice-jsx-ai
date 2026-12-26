@@ -6,7 +6,7 @@
 | 2 | Fish Audio turns it into a growing draft of the phrase, then a final | `src/fish.ts` |
 | 3 | A finished phrase or enough new words wake the loop; one jsx-ai call sees the current scene | `src/mind.tsx` |
 | 4 | The model answers with tools: prepare a line, say it, drop it, stop, remember, think, wait, or a tool of the host | `src/mind.tsx` |
-| 5 | A prepared line gets its voice at once and is played when the model says so or after the silence it set | `src/mind.tsx`, `src/fish.ts` |
+| 5 | A prepared line gets its voice at once after a question, and after a short quiet in the middle of a statement; it is played when the model says so or after the silence it set | `src/mind.tsx`, `src/fish.ts` |
 | 6 | The page plays the line, reports its end, and shows the cloud of lines and every model call | `src/element.tsx` |
 
 ## What the host configures
@@ -46,6 +46,16 @@ A question releases a fitting answer at the first end signal. A statement releas
 ![[../src/mind.tsx#fits]]
 
 ![[../src/mind.tsx#endTurn]]
+
+## Making the voice
+
+![[../src/mind.tsx#LEAD]]
+
+![[../src/mind.tsx#voiceWait]]
+
+![[../src/mind.tsx#makeVoices]]
+
+![[../src/mind.tsx#makeVoice]]
 
 ## One call
 

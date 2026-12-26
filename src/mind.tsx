@@ -92,7 +92,7 @@ const TOOL_RULES = `Some of your tools bring information from outside. Their res
 const RULES = `You are in a live voice conversation, and you are not asked once per message. You are called again and again: while the person is still speaking, in their pauses and in silence. Every call shows the conversation, what the person is saying right now, how long ago their last word was, the lines you have prepared and whether your voice is playing.
 
 You act only through tools; call several at once when needed.
-- While the person is talking, prepare the line you would say if they stopped here. Its voice is made at once, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
+- While the person is talking, prepare the line you would say if they stopped here. Its voice is made ahead, so it starts without delay later. Replace it (drop, then prepare) only when their words have moved away from it; a line that still fits is kept, not rewritten. Prepared lines never expire by themselves: you keep them fitting or drop them.
 - You decide when to speak. No pause length is fixed: a finished question deserves an answer within half a second, a person thinking aloud deserves a few seconds of room. Either give a prepared line after_silence (it speaks by itself once they have been quiet that long, with no further call), or call say when you see that the moment has come. When their phrase is finished and a prepared line fits, say it in that same call. A line written before their last words fits only if it answers what they want now: when they went on, asked something or changed their mind, drop it and say a new one.
 - Do not speak in the middle of their phrase unless it matters; then use say with over=true.
 - If they talk over your voice and want the turn, call stop.
@@ -103,7 +103,7 @@ A new line gets its number only after the call that prepared it: to speak at onc
 Lines are heard, not read: plain spoken words, no lists or markup, one to three sentences, in the language the person speaks. Never prepare what you have already said or prepared.`
 
 const Tools = ({ cp }: { cp?: boolean }) => <>
-  <tool name='prepare' description='Write a line you may say soon. Its voice is made at once.'>
+  <tool name='prepare' description='Write a line you may say soon. Its voice is made ahead.'>
     <param name='text' type='string' required>The line, as it will be spoken</param>
     <param name='after_silence' type='number'>Seconds of silence after which the line speaks by itself. Leave out to decide later with say.</param>
   </tool>
@@ -147,6 +147,8 @@ function near(had: string[], now: string[]) {
 }
 /** Quiet in the microphone after a statement before a prepared reply starts, ms. */
 export const SETTLE = 2600
+/** The voice of a reply to a statement is made this long before the reply could start, ms. Fish needs up to 1.5 s for a whole line. */
+export const LEAD = 1600
 /** A phrase that ends as a question. */
 const ASKED = /[?？؟][\s"'»”)]*$/u
 const BACKOFF = [800, 1500, 3000, 6000, 12000, 30000]
@@ -209,6 +211,7 @@ export class Mind {
   private timer?: ReturnType<typeof setTimeout>
   private watch?: ReturnType<typeof setTimeout>
   private fuse?: ReturnType<typeof setTimeout>
+  private maker?: ReturnType<typeof setTimeout>
   private now: () => number
   private llm: Model
 
@@ -230,7 +233,7 @@ export class Mind {
   close() {
     if (this.early) this.log('person', this.early.text, false, this.early.at)
     this.closed = true
-    clearTimeout(this.timer); clearTimeout(this.fuse); this.unowe()
+    clearTimeout(this.timer); clearTimeout(this.fuse); clearTimeout(this.maker); this.unowe()
     for (const l of this.lines) l.cancel()
     if (this.speaking) this.o.mouth.stop()
   }
@@ -242,7 +245,7 @@ export class Mind {
     // The end of a voice is reported ago ms after it.
     this.loudAt = Math.max(this.loudAt, this.now() - (active ? 0 : ago))
     if (this.owed) this.hold()
-    this.arm()
+    this.arm(); this.makeVoices()
   }
 
   /** How long a due reply still waits, ms: for quiet in the microphone, and after a statement for settle ms of it. Without a microphone level: not at all. */
@@ -262,6 +265,7 @@ export class Mind {
       if (!this.endTurn()) this.listen(true)
       this.arm()
     }, Math.max(0, Math.min(this.wait(), most)))
+    this.makeVoices()
   }
   private unowe() { clearTimeout(this.owed); this.owed = undefined; this.heldAt = 0 }
 
@@ -318,7 +322,7 @@ export class Mind {
     // A held draft must not be selectable by number after a correction, even if another call follows.
     if (this.onEnd && !this.fits(this.onEnd)) this.drop(this.onEnd)
     if (!same || e.type === 'final') this.emit({ type: 'heard', text, final: e.type === 'final' })
-    this.arm()
+    this.arm(); this.makeVoices()
     if (e.type === 'end') {
       if ((!this.awaitingFinal || this.mic) && this.endTurn()) return
       if (!this.fitting()) this.listen(true)
@@ -332,7 +336,8 @@ export class Mind {
   }
 
   /** The words of the person now: the unfinished phrase, else their last finished one. */
-  private current() { return words(this.open || [...this.turns].reverse().find(t => t.who === 'person')?.text || '') }
+  private current() { return words(this.phrase()) }
+  private phrase() { return this.open || [...this.turns].reverse().find(t => t.who === 'person')?.text || '' }
 
   /** A prepared answer fits when the words added since the call saw it do not change the meaning: no negation, correction or new question. */
   private fits(l: Line) { return !!l.saw?.length && near(l.saw, this.current()) }
@@ -392,7 +397,7 @@ export class Mind {
     const kept = this.ended && (this.asked || this.mic) ? this.fitting() : undefined
     if (kept && (!over || !fresh || kept.at < at || kept === this.onEnd) && this.endTurn()) this.again = false
     this.lines = this.lines.filter(l => l.state !== 'spoken' && l.state !== 'dropped')
-    this.arm()
+    this.arm(); this.makeVoices()
   }
 
   private drop(l: Line) {
@@ -524,9 +529,38 @@ export class Mind {
     this.rounds = 0; this.wake()
   }
 
-  private voiced(text: string, signal: AbortSignal): Pick<Line, 'audio' | 'stream'> {
-    if (this.o.voice.stream && this.o.mouth.playStream) { const t = tee(this.o.voice.stream(text, signal)); return { audio: t.audio, stream: t } }
-    return { audio: this.o.voice.speak(text, signal) }
+  private voiced(text: string, signal: AbortSignal, go: Promise<void>): Pick<Line, 'audio' | 'stream'> {
+    const v = this.o.voice
+    if (v.stream && this.o.mouth.playStream) { const t = tee(go.then(() => v.stream!(text, signal))); return { audio: t.audio, stream: t } }
+    return { audio: go.then(() => v.speak(text, signal)) }
+  }
+
+  /** How long the voices of prepared lines still wait, ms. In the middle of a statement the rest of it often replaces the reply, so they wait for quiet. A question is answered without that quiet: its reply gets a voice at once. */
+  private voiceWait() {
+    const settle = this.o.settle ?? SETTLE, now = this.now()
+    if (!this.mic || settle <= LEAD || ASKED.test(this.phrase())) return 0
+    // In lasting noise a held reply starts without quiet; its voice is ready by then.
+    const most = this.heldAt ? this.heldAt + 2000 + settle - LEAD - now : Infinity
+    return Math.min(most, this.sounding ? Infinity : this.loudAt + settle - LEAD - now)
+  }
+
+  /** Makes the voices that are due. After a statement only for lines that fit what the person has said by now; after a question for every line, because the next call may keep it and speak at once. */
+  private makeVoices() {
+    clearTimeout(this.maker)
+    if (this.closed) return
+    const asked = ASKED.test(this.phrase())
+    const due = this.lines.filter(l => l.make && l.state === 'ready' && (asked || l.seen === this.version || this.fits(l)))
+    if (!due.length) return
+    const wait = this.voiceWait()
+    if (wait <= 0) for (const l of due) this.makeVoice(l)
+    else if (Number.isFinite(wait)) this.maker = setTimeout(() => this.makeVoices(), Math.ceil(wait))
+  }
+
+  private makeVoice(l: Line) {
+    if (!l.make) return
+    l.make(); l.make = undefined
+    try { this.o.mouth.preload?.(l) } catch {}
+    this.emit({ type: 'voiced', id: l.id, text: l.text })
   }
 
   private prepare(text: string, after?: number) {
@@ -538,15 +572,17 @@ export class Mind {
     if (same) { if (after !== undefined && Number.isFinite(after)) same.after = Math.max(0, after); return same }
     if (key === words(this.lastSaid).join(' ')) return
     const stop = new AbortController()
+    let make!: () => void
+    const go = new Promise<void>(r => { make = r })
     const line: Line = {
       id: ++this.ids, text, at: this.now(), mark: this.heard(), seen: -1, state: 'ready',
       after: after !== undefined && Number.isFinite(after) ? Math.max(0, after) : undefined,
-      ...this.voiced(text, stop.signal), cancel: () => stop.abort(),
+      ...this.voiced(text, stop.signal, go), make, cancel: () => stop.abort(),
     }
     line.audio.catch(e => { if (line.state === 'ready') { line.state = 'dropped'; this.emit({ type: 'error', text: String(e?.message ?? e) }) } })
     this.lines.push(line)
-    try { this.o.mouth.preload?.(line) } catch {}
     this.emit({ type: 'prepared', id: line.id, text, after: line.after })
+    if (!this.mic) this.makeVoice(line)
     return line
   }
 
@@ -554,6 +590,7 @@ export class Mind {
     if (this.onEnd && this.onEnd !== l) this.drop(this.onEnd)
     this.onEnd = undefined; this.asked = this.ended = false
     this.answeredInput = Math.max(this.answeredInput, input)
+    this.makeVoice(l)
     l.state = 'queued'; this.queue.push(l); void this.pump()
   }
 

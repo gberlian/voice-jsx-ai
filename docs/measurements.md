@@ -1,5 +1,25 @@
 # Voice measurements · 26 December 2026
 
+## 0.2.5 against 0.2.4: speech that is paid for and never played
+
+Real Chrome and Fish. The 800 ms scripted model replaces its reply after three new words. Five runs of ten Russian utterances per version.
+
+| Milliseconds: median / worst (samples) | 0.2.4 | 0.2.5 |
+|---|---:|---:|
+| Voices requested from Fish | 104 | 72 |
+| Replies played | 51 | 49 |
+| Share of voices played | 49% | 68% |
+| Started before the person finished | 0/50 | 0/50 |
+| Last loud frame → first sound, statements | 2631 / 3999 (41) | 2634 / 3114 (41) |
+| Last loud frame → first sound, questions | 1717 / 3713 (9) | 1669 / 2082 (9) |
+| Turn recognised → first sound, reply ready | 31 / 1399 (44) | 34 / 548 (42) |
+| Replies played while still being voiced | 5/50 | 9/50 |
+
+- The versions mostly alternated; the last two 0.2.5 runs came one after the other. Load average 10 to 76 at the start of a run.
+- The 0.2.5 run of the pauses set predates the last rule for questions. Left out: one run made before that rule on the set with questions, and one in which Fish returned nothing for 82 s and closed the session, so no turn was answered.
+- Not measured with a real model. A pause longer than 1 s inside a statement still pays for a voice.
+- Fish through the configured proxy, 12 lines of 33 to 98 characters: first audio 415 / 825 ms, whole line 1264 / 1526 ms (median / worst).
+
 ## 0.2.4 against 0.2.3: real Chrome and Fish, scripted answers
 
 Three sets of ten Russian utterances per version; 23 of the 30 contain a thinking pause of up to 2.2 s.

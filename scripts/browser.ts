@@ -93,21 +93,29 @@ const ear = { open: (a: any) => fe.open({ ...a, on: (e: any) => { note('ear:' + 
 
 // The scripted model prepares one reply while the person talks and says it when their phrase is finished. It sees the state at the start of the call.
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-let heard = '', final = false, answered = '', ready = 0, n = 0, calls = 0
+// --rewrite: it replaces the reply after three new words, as a real model often does.
+const rewrite = process.argv.includes('--rewrite')
+let heard = '', final = false, answered = '', ready = 0, n = 0, calls = 0, wrote = 0
 const llm = async (prompt: any) => {
   let p = ''; try { p = JSON.stringify(prompt) } catch {}
   if (p.includes('"Rewrite ')) { await Bun.sleep(modelMs); return { text: 'Собеседник делится мыслями.', toolCalls: [] } }
   calls++
-  const s = { open: !!heard && norm(heard) !== norm(answered), final, ready }
+  const s = { open: !!heard && norm(heard) !== norm(answered), final, ready, words: norm(heard).split(' ').length }
   await Bun.sleep(modelMs)
   const call = (name: string, args: object) => ({ text: '', toolCalls: [{ name, args }] })
   if (!s.open) return call('wait', { seconds: 60 })
-  if (s.ready) return s.final ? call('say', { line: s.ready }) : call('wait', { seconds: 60 })
+  const stale = rewrite && s.ready && s.words - wrote >= 3
+  if (s.ready && !stale) return s.final ? call('say', { line: s.ready }) : call('wait', { seconds: 60 })
+  wrote = s.words
   const text = REPLIES[n++ % REPLIES.length]!
+  if (stale) return { text: '', toolCalls: [{ name: 'drop', args: { line: s.ready } }, s.final ? { name: 'say', args: { text } } : { name: 'prepare', args: { text, after_silence: after } }] }
   return s.final ? call('say', { text }) : call('prepare', { text, after_silence: after })
 }
+// Every request to Fish for a voice is counted, played or not.
+const fish = fishVoice(px)
+const voice = { speak: (t: string, s?: AbortSignal) => { note('voice', t); return fish.speak(t, s) }, ...(fish.stream ? { stream: (t: string, s?: AbortSignal) => { note('voice', t); return fish.stream!(t, s) } } : {}) }
 const v = voiceServer({
-  voice: fishVoice(px), ear, mind: { llm }, instructions: 'Ты собеседник.',
+  voice, ear, mind: { llm }, instructions: 'Ты собеседник.',
   on: (e: any) => {
     if (e.type === 'heard') { heard = e.text; final = e.final }
     else if (e.type === 'prepared') ready = e.id
@@ -179,6 +187,6 @@ stat('end of speech -> sound', good.map(r => r.speechToSound))
 stat('turn recognised -> sound, reply ready', good.map(r => r.recToSound))
 stat('  of these, released at once', good.map(r => r.atOnce ? r.recToSound : null))
 stat('end of speech -> confirmation', good.map(r => r.seal))
-console.log('no reply', good.filter(r => !r.replies).length, '· started before the person finished', good.reduce((s, r) => s + r.early, 0), '· sounded over their speech', good.reduce((s, r) => s + r.talkedOver, 0), '· model calls', calls, '· lines prepared', log.filter(l => l.k === 'mind:prepared').length, '· said', log.filter(l => l.k === 'mind:said').length, '· errors', log.filter(l => l.k === 'mind:error').map(l => l.v.slice(0, 120)), errors.slice(0, 3))
+console.log('no reply', good.filter(r => !r.replies).length, '· started before the person finished', good.reduce((s, r) => s + r.early, 0), '· sounded over their speech', good.reduce((s, r) => s + r.talkedOver, 0), '· model calls', calls, '· lines prepared', log.filter(l => l.k === 'mind:prepared').length, '· voices requested', log.filter(l => l.k === 'voice').length, '· said', log.filter(l => l.k === 'mind:said').length, '· errors', log.filter(l => l.k === 'mind:error').map(l => l.v.slice(0, 120)), errors.slice(0, 3))
 if (arg('json')) writeFileSync(arg('json'), JSON.stringify({ version, modelMs, after, rows, spans, says, gaps, log }, null, 1))
 process.exit(0)

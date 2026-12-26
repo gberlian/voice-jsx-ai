@@ -33,6 +33,8 @@ export type Line = {
   audio: Promise<Audio>
   /** The same audio as it arrives, when the voice and the mouth both stream. */
   stream?: { mime: Promise<string>; chunks(): AsyncIterable<Uint8Array> }
+  /** Starts making its voice; absent once started. audio and stream wait for it. */
+  make?(): void
   cancel(): void
 }
 
@@ -41,7 +43,7 @@ export interface Mouth {
   play(line: Line, audio: Audio): Promise<'done' | 'cut' | 'failed'>
   /** Optional: plays the line from its first chunk on. */
   playStream?(line: Line, stream: NonNullable<Line['stream']>): Promise<'done' | 'cut' | 'failed'>
-  /** Optional: a line was prepared; send its audio to the player now so playing it later only has to start it. */
+  /** Optional: the voice of a prepared line is being made; send its audio to the player now so playing it later only has to start it. */
   preload?(line: Line): void
   /** Optional: a prepared line was dropped; the player forgets its audio. */
   discard?(id: number): void
@@ -56,7 +58,7 @@ export type MindEvent =
   | { type: 'call'; ms: number; input: number; output: number; scene: string; calls: { name: string; args: any }[]; text: string }
   | { type: 'system'; text: string }
   | { type: 'thought'; text: string }
-  | { type: 'prepared' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
+  | { type: 'prepared' | 'voiced' | 'dropped' | 'held' | 'saying'; id: number; text: string; after?: number }
   | { type: 'said'; id: number; text: string; cut: boolean }
   | { type: 'unheard'; id: number; text: string; reason: string }
   | { type: 'remembered'; note: string }

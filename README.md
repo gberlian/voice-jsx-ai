@@ -1,6 +1,6 @@
 # voice-jsx-ai
 
-A voice agent as a [jsx-ai](https://github.com/7flash/jsx-ai) loop. The model is called again and again while the person speaks. It prepares lines ahead with tools, their voice is made at once, and it decides itself when a line is spoken. Speech providers are modules; Fish Audio is included.
+A voice agent as a [jsx-ai](https://github.com/7flash/jsx-ai) loop. The model is called again and again while the person speaks. It prepares lines ahead with tools, their voice is made before they are needed, and it decides itself when a line is spoken. Speech providers are modules; Fish Audio is included.
 
 ## Install
 
@@ -32,7 +32,7 @@ It answers with tools:
 | `think(thought)` | reasoning carried to the next calls |
 | `wait(seconds)` | when to look again in silence |
 
-A draft is not a confirmed turn. A new reply written during a draft is held unless explicitly interrupting or acknowledging an interruption. An early end with a question mark can release a fitting answer. After a statement a fitting reply starts once the microphone has been quiet for `settle` ms (default 2600), even before confirmation; the server measures that quiet from the microphone audio. A shorter `settle` answers sooner and interrupts more thinking pauses. A host that runs `Mind` without `voiceServer` reports the microphone with `mind.sound(active, ago)`, where `ago` is the ms since the last loud sound; without it a statement waits for confirmation. Custom ears should send a final event after the early end. The silence timer remains available to ears without early signals.
+A draft is not a confirmed turn. A new reply written during a draft is held unless explicitly interrupting or acknowledging an interruption. An early end with a question mark can release a fitting answer. After a statement a fitting reply starts once the microphone has been quiet for `settle` ms (default 2600), even before confirmation; the server measures that quiet from the microphone audio. A shorter `settle` answers sooner and interrupts more thinking pauses. In the middle of a statement the voice of a prepared reply is made only after `settle` - 1600 ms of quiet, so a reply the person talks past costs no speech; a reply to a question is voiced at once. With `settle` of 1600 or less, or without a microphone level, every line is voiced at once. A host that runs `Mind` without `voiceServer` reports the microphone with `mind.sound(active, ago)`, where `ago` is the ms since the last loud sound; without it a statement waits for confirmation. Custom ears should send a final event after the early end. The silence timer remains available to ears without early signals.
 
 ## Server
 
