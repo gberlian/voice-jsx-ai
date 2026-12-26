@@ -47,6 +47,14 @@ A question releases a fitting answer at the first end signal. A statement releas
 
 ![[../src/mind.tsx#endTurn]]
 
+## Keeping recognition alive
+
+![[../src/ear.ts#steadyEar]]
+
+![[../src/ear.ts#UNHEARD]]
+
+![[../src/ear.ts#REPLAY]]
+
 ## Making the voice
 
 ![[../src/mind.tsx#LEAD]]

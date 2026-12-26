@@ -1,5 +1,6 @@
 export { Mind, Rejected, refusal } from './mind'
 export type { MindOptions, Model } from './mind'
+export { steadyEar } from './ear'
 export { fileMemory } from './memory'
 export { sqliteStore, recallTool } from './store'
 export type { HistoryView, Recall, Audio, AudioStream, Ear, EarEvent, EarSession, Line, Memory, MindEvent, Mouth, Tool, Turn, Voice } from './types'

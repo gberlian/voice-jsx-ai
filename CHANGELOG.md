@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6
+- When live recognition closes in the middle of a conversation, voiceServer opens a new session at once and sends it the audio of the unfinished phrase again (up to 8 s). Before, she heard nothing more until the page reconnected. Repeated failures wait 0.5 s to 30 s between attempts, and the third in a row is reported.
+- A session that takes 5 s of voice without any answer is replaced.
+- The closed event of an ear has an optional refused: true, after which no new session is opened. Fish sets it for settings it does not accept and for a spent key limit.
+- steadyEar(ear) gives the same to a host that runs Mind without voiceServer.
+- Breaking: none.
+
 ## 0.2.5
 - In the middle of a statement the voice of a prepared reply is made only after settle - 1600 ms of quiet in the microphone (1 s by default), and only if the reply still fits. A reply the person talks past costs no speech. A reply to a question is voiced at once, as before.
 - New event voiced: the voice of a line is being made. prepared now means only that the line is written, and Mouth.preload is called when its voice is started.

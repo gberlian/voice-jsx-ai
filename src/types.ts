@@ -10,7 +10,7 @@ export interface Voice {
   stream?(text: string, signal?: AbortSignal): Promise<AudioStream>
 }
 
-export type EarEvent = { type: 'speech' } | { type: 'end'; text: string } | { type: 'draft' | 'final'; text: string } | { type: 'closed'; reason: string }
+export type EarEvent = { type: 'speech' } | { type: 'end'; text: string } | { type: 'draft' | 'final'; text: string } | { type: 'closed'; reason: string; /** The provider will not accept a new session either. */ refused?: true }
 export interface EarSession { audio(pcm: Uint8Array): void; close(): void }
 /** Live speech recognition over 16-bit mono PCM. A draft is the whole unfinished phrase, a final seals it. */
 export interface Ear { open(o: { rate: number; on(e: EarEvent): void }): EarSession }

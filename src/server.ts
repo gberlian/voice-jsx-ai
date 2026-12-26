@@ -1,3 +1,4 @@
+import { steadyEar } from './ear'
 import { voiceLevel } from './level'
 import { join } from 'node:path'
 import type { CallOptions } from 'jsx-ai'
@@ -110,7 +111,7 @@ export function voiceServer(o: VoiceServerOptions) {
         }
         else if (!s) return
         else if (m.t === 'bye') s.bye = true
-        else if (m.t === 'mic') { if (o.ear && !s.ear) { s.rate = Number(m.rate) || 16000; s.ear = o.ear.open({ rate: s.rate, on: e => s.mind.hear(e) }) } }
+        else if (m.t === 'mic') { if (o.ear && !s.ear) { s.rate = Number(m.rate) || 16000; s.ear = steadyEar(o.ear).open({ rate: s.rate, on: e => s.mind.hear(e) }) } }
         else if (m.t === 'draft' || m.t === 'final') s.mind.hear({ type: m.t, text: String(m.text ?? '') })
         else if (m.t === 'played') s.played(Number(m.id), m.failed ? 'failed' : m.done ? 'done' : 'cut')
       },

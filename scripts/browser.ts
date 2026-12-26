@@ -89,7 +89,17 @@ const note = (k: string, v = '') => log.push({ t: Date.now(), k, v })
 // 0.1.0 knew Fish's early end-of-turn signal only as a draft; it gets it the same way here.
 const knowsEnd = readFileSync(join(root, 'src/fish.ts'), 'utf8').includes("type: 'end'")
 const fe = fishEar({ ...px, language: 'ru' })
-const ear = { open: (a: any) => fe.open({ ...a, on: (e: any) => { note('ear:' + e.type, e.text ?? e.reason); a.on(e.type === 'end' && !knowsEnd ? { ...e, type: 'draft' } : e) } }) }
+// --drop 30: the first recognition session is cut off after 30 s.
+const dropAt = Number(arg('drop') ?? 0)
+let sessions = 0
+const ear = { open: (a: any) => {
+  let gone = false
+  const first = ++sessions === 1
+  note('ear:open', '#' + sessions)
+  const s = fe.open({ ...a, on: (e: any) => { if (gone) return; note('ear:' + e.type, e.text ?? e.reason); a.on(e.type === 'end' && !knowsEnd ? { ...e, type: 'draft' } : e) } })
+  if (first && dropAt) setTimeout(() => { gone = true; s.close(); note('ear:closed', 'cut by the test'); a.on({ type: 'closed', reason: 'cut by the test' }) }, dropAt * 1000)
+  return s
+} }
 
 // The scripted model prepares one reply while the person talks and says it when their phrase is finished. It sees the state at the start of the call.
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
@@ -113,7 +123,7 @@ const llm = async (prompt: any) => {
 }
 // Every request to Fish for a voice is counted, played or not.
 const fish = fishVoice(px)
-const voice = { speak: (t: string, s?: AbortSignal) => { note('voice', t); return fish.speak(t, s) }, ...(fish.stream ? { stream: (t: string, s?: AbortSignal) => { note('voice', t); return fish.stream!(t, s) } } : {}) }
+const voice = { speak: (t: string, s?: AbortSignal) => { note('voice', t); return fish.speak(t, s) }, ...(fish.stream ? { stream: (t: string, s?: AbortSignal) => { note('voice', t); const r = fish.stream!(t, s); r.then(() => note('voice:answered', t), () => note('voice:failed', t)); return r } } : {}) }
 const v = voiceServer({
   voice, ear, mind: { llm }, instructions: 'Ты собеседник.',
   on: (e: any) => {

@@ -1,6 +1,6 @@
 # Upgrading 0.1.0 to 0.2.0
 
-Set "voice-jsx-ai": "^0.2.5". Nothing else is required.
+Set "voice-jsx-ai": "^0.2.6". Nothing else is required.
 
 | Need | 0.2.0 |
 |---|---|

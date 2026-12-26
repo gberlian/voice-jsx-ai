@@ -75,7 +75,8 @@ export function fishEar(o: Common & { model?: string; language?: string } = {}):
         else if (m.type === 'committed') on({ type: 'final', text: strip(m.text) })
       }
       ws.onerror = () => {}
-      ws.onclose = () => { if (!closed) on({ type: 'closed', reason: ready ? 'Fish Audio closed the recognition session' : 'Fish Audio refused the recognition session' }) }
+      // 4400: the settings are not accepted. 4002: the key reached its spending limit.
+      ws.onclose = e => { if (!closed) on({ type: 'closed', reason: ready ? 'Fish Audio closed the recognition session' : 'Fish Audio refused the recognition session', ...(e.code === 4400 || e.code === 4002 ? { refused: true as const } : {}) }) }
       return {
         audio(pcm) { if (ready) send({ type: 'audio', data: pcm }); else { waiting.push(pcm); if (waiting.length > 250) waiting.shift() } },
         close() { closed = true; if (ready) send({ type: 'audio_done' }); setTimeout(() => { try { ws.close() } catch {} }, 500) },
