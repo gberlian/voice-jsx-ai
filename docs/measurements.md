@@ -1,5 +1,22 @@
 # Voice measurements · 26 December 2026
 
+## 0.2.6 and 0.2.7: recognition cut off, voice requests unanswered
+
+Real Chrome and Fish, the same scripted model, ten Russian utterances per run. The test cuts the first recognition session or leaves voice requests without an answer.
+
+| Fault | Turns answered | Last loud frame → first sound, ms |
+|---|---:|---|
+| Recognition cut at 30 s, between phrases | 10/10 | median 2621, worst 5072 |
+| The same cut, repeated | 10/10 | median 2623, worst 2648 |
+| Recognition cut at 35 s, in the middle of a phrase | 10/10 | median 2716, worst 13415 |
+| Every fourth voice request unanswered (4 of 17), 0.2.7 | 10/10 | the 4 affected turns 4072 to 4792, the other 6 925 to 2667 |
+
+- The new recognition session opened 15 to 49 ms after the cut. The phrase cut in the middle was heard from its start, with one wrong word near its end.
+- 5072 ms: Fish sent no early end signal and confirmed the phrase after 5 s. That signal was also missing in 29 of 258 turns without a cut.
+- 13415 ms: the reply was released 0.9 s after the speech, and the page got the command to play it 12.3 s later. That command waits for Fish to start answering. The answer time itself was not logged in that run, so a stalled Fish request is the likely cause, not a proven one. 0.2.7 asks again after 2.5 s.
+- In 260 recorded phrases Fish was never silent for more than 2.3 s while the person spoke; a session is replaced after 5 s of voice without an answer.
+- Fish started to answer within 825 ms in all 24 lines timed alone.
+
 ## 0.2.5 against 0.2.4: speech that is paid for and never played
 
 Real Chrome and Fish. The 800 ms scripted model replaces its reply after three new words. Five runs of ten Russian utterances per version.
@@ -99,6 +116,8 @@ On a Mac with Bun, Chrome, the installed browser skill, Milena and ffmpeg:
 bun scripts/browser-faults.ts
 # Uses the configured Fish proxy. Sentence sets: --set speech, pauses or fresh. Add --root /path/to/installed/voice-jsx-ai for another version.
 bun scripts/browser.ts --turns 10 --json /tmp/voice-times.json
+# --rewrite: the model replaces its replies. --drop 30: recognition is cut off after 30 s. --stall 4: every fourth voice request is never answered.
+bun scripts/browser.ts --turns 10 --rewrite --drop 30
 # Defaults to a stub. --live requires the approved ChatGPT login and Codex runtime alongside jsx-ai.
 bun scripts/talk.ts
 ```

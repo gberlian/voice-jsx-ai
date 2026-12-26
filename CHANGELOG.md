@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7
+- A voice that has not started to arrive after 2.5 s (new option voiceAnswer) is asked for again. The first answer is used and the other request is cancelled. Before, one unanswered request could keep her silent for up to 2 minutes. A voice without stream gets 10 s.
+- After three requests without an answer the line counts as not heard and the agent is told so.
+- A streamed line whose voice fails before any audio is reported as unheard, not as said and cut off.
+- promptVoice(voice) gives the same outside Mind.
+- Breaking: none.
+
 ## 0.2.6
 - When live recognition closes in the middle of a conversation, voiceServer opens a new session at once and sends it the audio of the unfinished phrase again (up to 8 s). Before, she heard nothing more until the page reconnected. Repeated failures wait 0.5 s to 30 s between attempts, and the third in a row is reported.
 - A session that takes 5 s of voice without any answer is replaced.

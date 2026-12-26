@@ -114,6 +114,8 @@ interface Memory { read(): Promise<string>; write(text: string): Promise<void> }
 | Live recognition | `fishEar({ model, language })` | `transcribe-stream-2` |
 | One recording | `fishTranscribe(blob, { model, language })` | `transcribe-2-pro` |
 
+A voice that has not started to arrive after `voiceAnswer` ms (default 2500; four times that for a voice without `stream`) is asked for again, up to three requests in all. The first answer is played and the others are cancelled. If none comes, the agent is told that the person heard nothing.
+
 ## Without a page
 
 ```ts

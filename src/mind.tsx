@@ -1,4 +1,4 @@
-import { tee } from './voice'
+import { promptVoice, tee } from './voice'
 // @jsxImportSource jsx-ai
 import { callLLM } from 'jsx-ai'
 import type { CallOptions } from 'jsx-ai'
@@ -49,6 +49,8 @@ export type MindOptions = {
   mainSpeaker?: (text: string, final: boolean) => boolean
   /** Longest a line may take to play before it counts as not heard, ms (default 120000). */
   lineTimeout?: number
+  /** A voice that has not started to arrive after this long is asked for again, ms (default 2500). */
+  voiceAnswer?: number
   /** jsx-ai call options (model, timeouts, spending policy), passed unchanged to every model call. */
   call?: CallOptions
   /** The model call; tests pass a scripted one. */
@@ -214,10 +216,12 @@ export class Mind {
   private maker?: ReturnType<typeof setTimeout>
   private now: () => number
   private llm: Model
+  private voice: Voice
 
   constructor(private o: MindOptions) {
     this.now = o.now ?? Date.now
     this.llm = o.llm ?? callLLM
+    this.voice = promptVoice(o.voice, { after: o.voiceAnswer })
     this.began = this.now()
     if (o.history) this.o = { ...o, tools: [...(o.tools ?? []), recallTool(o.history)] }
   }
@@ -530,7 +534,7 @@ export class Mind {
   }
 
   private voiced(text: string, signal: AbortSignal, go: Promise<void>): Pick<Line, 'audio' | 'stream'> {
-    const v = this.o.voice
+    const v = this.voice
     if (v.stream && this.o.mouth.playStream) { const t = tee(go.then(() => v.stream!(text, signal))); return { audio: t.audio, stream: t } }
     return { audio: go.then(() => v.speak(text, signal)) }
   }

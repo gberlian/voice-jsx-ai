@@ -81,13 +81,16 @@ export function voiceServer(o: VoiceServerOptions) {
               const p = playing = { id: line.id, end, cut: false }
               if (pre.delete(line.id)) { send({ t: 'say', id: line.id, text: line.text, mime: '', pre: true }); return }
               void (async () => {
+                let told = false
                 try {
-                  send({ t: 'say', id: line.id, text: line.text, mime: await stream.mime, stream: true })
+                  const mime = await stream.mime
+                  told = true; send({ t: 'say', id: line.id, text: line.text, mime, stream: true })
                   for await (const c of stream.chunks()) { if (p.cut) return; send({ t: 'chunk', id: line.id, data: Buffer.from(c).toString('base64') }) }
                   send({ t: 'end', id: line.id })
                 } catch (e: any) {
                   send({ t: 'end', id: line.id, error: String(e?.message ?? e) })
-                  if (playing === p && !p.cut) { playing = undefined; end('cut') }
+                  // Without any audio nothing was heard.
+                  if (playing === p && !p.cut) { playing = undefined; end(told ? 'cut' : 'failed') }
                 }
               })()
             }),

@@ -65,6 +65,10 @@ A question releases a fitting answer at the first end signal. A statement releas
 
 ![[../src/mind.tsx#makeVoice]]
 
+![[../src/voice.ts#ANSWER]]
+
+![[../src/voice.ts#promptVoice]]
+
 ## One call
 
 ![[../src/mind.tsx#think]]

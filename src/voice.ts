@@ -41,6 +41,39 @@ export function fallbackVoice(...voices: Voice[]): Voice {
   }
 }
 
+/** Without the start of an answer for this long a voice is asked for again, ms. Fish starts within 0.9 s. */
+export const ANSWER = 2500
+
+/** Asks again when the provider does not start answering. The earlier request stays open: the first answer is used and the others are cancelled. An error is passed on at once unless another request is still open. A voice without stream answers only with the whole line, so it gets four times as long. */
+export function promptVoice(v: Voice, o: { after?: number; tries?: number } = {}): Voice {
+  const tries = o.tries ?? 3, after = o.after ?? ANSWER
+  const race = <T>(f: (signal: AbortSignal) => Promise<T>, wait: number, outer?: AbortSignal) => new Promise<T>((ok, no) => {
+    const asked: AbortController[] = []
+    let failed = 0, over = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (winner?: AbortController) => { over = true; clearTimeout(timer); for (const c of asked) if (c !== winner) c.abort() }
+    if (outer?.aborted) return no(outer.reason)
+    // Also after the answer has started: the rest of it is no longer wanted.
+    outer?.addEventListener('abort', () => { finish(); no(outer.reason) }, { once: true })
+    const ask = () => {
+      const mine = new AbortController()
+      asked.push(mine)
+      f(mine.signal).then(
+        x => { if (!over) { finish(mine); ok(x) } },
+        e => { if (!over && ++failed === asked.length) { finish(); no(e) } })
+      timer = setTimeout(() => {
+        if (asked.length < tries) return ask()
+        finish(); no(Object.assign(new Error('The speech provider did not answer'), { status: 504 }))
+      }, wait)
+    }
+    ask()
+  })
+  return {
+    speak: (t, s) => race(async x => v.speak(t, x), after * 4, s),
+    ...(v.stream ? { stream: (t: string, s?: AbortSignal) => race(async x => firstChunk(v.stream!(t, x)), after, s) } : {}),
+  }
+}
+
 /** One audio made in pieces: the whole of it as a promise, and the pieces for any number of readers, each from the start. */
 export function tee(start: Promise<AudioStream>) {
   const got: Uint8Array[] = []

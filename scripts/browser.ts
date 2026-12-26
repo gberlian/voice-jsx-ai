@@ -123,7 +123,10 @@ const llm = async (prompt: any) => {
 }
 // Every request to Fish for a voice is counted, played or not.
 const fish = fishVoice(px)
-const voice = { speak: (t: string, s?: AbortSignal) => { note('voice', t); return fish.speak(t, s) }, ...(fish.stream ? { stream: (t: string, s?: AbortSignal) => { note('voice', t); const r = fish.stream!(t, s); r.then(() => note('voice:answered', t), () => note('voice:failed', t)); return r } } : {}) }
+// --stall 4: every fourth request for a voice is never answered.
+const stallEvery = Number(arg('stall') ?? 0)
+let voiceCalls = 0
+const voice = { speak: (t: string, s?: AbortSignal) => { note('voice', t); return fish.speak(t, s) }, ...(fish.stream ? { stream: (t: string, s?: AbortSignal) => { note('voice', t); const stalled = stallEvery > 0 && ++voiceCalls % stallEvery === 0; if (stalled) note('voice:stalled', t); const r = stalled ? new Promise<never>(() => {}) : fish.stream!(t, s); r.then(() => note('voice:answered', t), () => note('voice:failed', t)); return r } } : {}) }
 const v = voiceServer({
   voice, ear, mind: { llm }, instructions: 'Ты собеседник.',
   on: (e: any) => {
